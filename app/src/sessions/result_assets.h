@@ -13,7 +13,7 @@ static inline bool MdoResultAssetPath(const xllm_session_asset* Asset,
 {
     int Length = snprintf(Path, MDO_SESSION_BACKUP_PATH_CAPACITY, "artifacts/%s", Asset->sKey);
     size_t Limit;
-    if (Length <= 0 || Length >= MDO_SESSION_BACKUP_PATH_CAPACITY) return false;
+    if (Length <= 0 || (size_t)Length >= MDO_SESSION_BACKUP_PATH_CAPACITY) return false;
     Limit = MdoSessionFileLimit(Path,false);
     return Limit && Asset->uBytes <= Limit;
 }
