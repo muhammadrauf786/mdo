@@ -474,15 +474,7 @@ static xwork_result MdoAgentsExtension(void* Data,xwork_agent_extension_context*
                 "Shared task model-call limit reached across the main agent and subagents. Review progress before continuing.");
         }
     }
-    if (Owner->GoalToolInstalled && Native->ePhase==XWORK_AGENT_EXTENSION_CONTEXT) {
-        xrtMutexLock(Owner->InstanceLock);
-        bool Available = Owner->GoalRemaining != 0u;
-        xrtMutexUnlock(Owner->InstanceLock);
-        if (!Available) {
-            MdoAgentsError(Error, XWORK_ERROR_LIMIT, "goal token budget reached");
-            return XWORK_RESULT_LIMIT;
-        }
-    }
+    /* Goal budget is refreshed at final admission, including retries. */
     if(Native->ePhase==XWORK_AGENT_EXTENSION_RECOVERY)return MdoAgentsRecoveryPolicy(Owner,Native);
     /* Native SDK clients may publish their own runtime-only child definitions.
      * They retain xwork's policy and lifecycle without becoming module roles. */

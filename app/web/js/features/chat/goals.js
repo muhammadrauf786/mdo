@@ -8,10 +8,11 @@ const activityKeys = {
   waiting_turn: "goal.state.waiting_turn", waiting_queue: "goal.state.waiting_queue",
   waiting_recovery: "goal.state.waiting", waiting_disk_full: "recovery.waiting.diskFull",
   starting: "submission.preparing", stopping: "task.stopping", finishing: "task.finishing",
-  running: "goal.state.running",
+  running: "goal.state.running", waiting_task: "goal.state.waiting_task",
 };
 
 export function goalStateKey(goal) {
+  if (goal.round_pending && goal.execution_state === "stopping") return "task.stopping";
   if (goal.status !== "active") return `goal.state.${goal.status}`;
   const state = goal.execution_state;
   if (Object.hasOwn(activityKeys, state)) return activityKeys[state];
@@ -56,8 +57,12 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
     clear.disabled = save.disabled = saving || !canWrite();
     if (dialog.open && goal && exists) {
       const reason = goal.reason ? t(`goal.reason.${goal.reason}`) : "";
-      const usage = t("goal.usage", { rounds: goal.rounds, tokens: goal.tokens });
-      detail(details, [stateText(goal), usage, reason].filter(Boolean).join(" · "));
+      const usage = t("goal.usage", { rounds: goal.rounds, tokens: goal.tokens, raw: goal.raw_tokens ?? goal.tokens });
+      const remaining = goal.token_budget ? t("goal.remaining", {
+        count: goal.remaining_tokens ?? Math.max(0, goal.token_budget - goal.tokens)
+      }) : "";
+      const unknown = goal.unknown_usage ? t("goal.unknown", { count: goal.unknown_usage }) : "";
+      detail(details, [stateText(goal), usage, remaining, unknown, reason].filter(Boolean).join(" · "));
       detail(evidence, goal.evidence && t("goal.evidence", { text: goal.evidence }));
       detail(next, goal.next_step && t("goal.next", { text: goal.next_step }));
     } else {
@@ -112,7 +117,8 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
     const current = version;
     const latest = snapshot ?? await load();
     if (current !== version || !latest || saving || !canWrite()) throw new Error(t("goal.unavailable"));
-    if (baseline && baseline.data.generation !== latest.data.generation)
+    if (baseline && (baseline.data.generation !== latest.data.generation ||
+        (body.action === "edit" && baseline.data.token_budget !== latest.data.token_budget)))
       throw new Error(t("goal.changed"));
     const selected = path;
     reader?.recovery.dispose();
@@ -125,7 +131,8 @@ export function createGoals({ ensureSession, canWrite, onChanged, onStateChange,
       catch (error) {
         if (error.status !== 412 || version !== current || !canWrite()) throw error;
         const updated = await api.get(selected);
-        if (version !== current || !canWrite() || updated.data.generation !== latest.data.generation)
+        if (version !== current || !canWrite() || updated.data.generation !== latest.data.generation ||
+            (body.action === "edit" && updated.data.token_budget !== latest.data.token_budget))
           throw new Error(t("goal.changed"));
         result = await api.put(selected, body, { ifMatch: updated.etag });
       }

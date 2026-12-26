@@ -3,6 +3,28 @@
 #include <xsbase.h>
 #define MDO_RUN_ID_CAPACITY 49u
 
+/* Provider traffic and cache-adjusted goal spend for one worker. Unlike
+ * task reservations these counters never include unreported estimates. */
+typedef struct MdoAttemptUsage {
+    uint64 Raw, Effective, Unknown;
+} MdoAttemptUsage;
+
+static inline uint64 MdoUsageAdd(uint64 A, uint64 B)
+{
+    return A > UINT64_MAX-B ? UINT64_MAX : A+B;
+}
+
+static inline void MdoUsageRecord(MdoAttemptUsage* Usage, uint64 Total,
+    uint64 Input, uint64 Output, uint64 Cached, bool Known)
+{
+    uint64 Raw = Total ? Total : MdoUsageAdd(Input,Output);
+    uint64 Read = Cached <= Input ? Cached : 0u;
+    uint64 Effective = Input ? MdoUsageAdd(Input-Read,Output) : Raw;
+    Usage->Raw = MdoUsageAdd(Usage->Raw,Raw);
+    Usage->Effective = MdoUsageAdd(Usage->Effective,Effective);
+    if (!Known) Usage->Unknown = MdoUsageAdd(Usage->Unknown,1u);
+}
+
 /* One user turn can span many attempts. State/Action describe the turn,
  * while State/Terminal in MdoRunInfo describe a single worker. */
 typedef struct MdoTurnRecovery {
@@ -15,6 +37,7 @@ typedef struct MdoTurnRecovery {
     uint32 Retries; /* reserved model retries and corrected generations */
     uint32 Limit;
     uint64 Tokens, EstimatedTokens;
+    MdoAttemptUsage Usage;
     uint32 TokenLimit;
     uint32 Resumes;
     uint32 Automatic;

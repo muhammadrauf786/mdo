@@ -7,6 +7,7 @@
 /* One decoder for live dispatch, portable capture, preview and restore. */
 #define MDO_GOAL_TEXT 8192u
 #define MDO_GOAL_NOTE 4096u
+#define MDO_GOAL_OBSERVATIONS 32u
 
 typedef enum MdoGoalStatus {
     MDO_GOAL_NONE, MDO_GOAL_ACTIVE, MDO_GOAL_PAUSED, MDO_GOAL_WAITING,
@@ -15,10 +16,15 @@ typedef enum MdoGoalStatus {
 
 typedef struct MdoGoal {
     uint64 Revision, Generation, Rounds, Tokens, Budget, IdleRounds;
+    uint64 RawTokens, UnknownUsage;
     uint64 EventAnchor, AgentRun, Member;
     MdoGoalStatus Status;
     bool NewEvidence, FinishRequested, BlockRequested, RecoveryChecked;
     char Run[MDO_RUN_ID_CAPACITY], InterruptedRun[MDO_RUN_ID_CAPACITY], Reason[48], Epoch[65];
+    char RetiredRun[MDO_RUN_ID_CAPACITY];
+    char Observations[16u*MDO_GOAL_OBSERVATIONS+1u];
+    uint64 WaitTask, BlockRounds;
+    char Blocker[24];
     char Objective[MDO_GOAL_TEXT + 1u], Criteria[MDO_GOAL_NOTE + 1u];
     char Evidence[MDO_GOAL_NOTE + 1u], Next[MDO_GOAL_NOTE + 1u];
 } MdoGoal;
@@ -60,11 +66,23 @@ static bool MdoGoalDecode(const xvalue* Value, MdoGoal* Goal)
         MdoGoalText(Value, "reason", Goal->Reason, sizeof(Goal->Reason), false) &&
         MdoGoalText(Value, "run", Goal->Run, sizeof(Goal->Run), false) &&
         MdoGoalText(Value, "interrupted_run", Goal->InterruptedRun, sizeof(Goal->InterruptedRun), false) &&
+        MdoGoalText(Value, "retired_run", Goal->RetiredRun, sizeof(Goal->RetiredRun), false) &&
+        MdoGoalText(Value, "observations", Goal->Observations, sizeof(Goal->Observations), false) &&
+        strlen(Goal->Observations)%16u == 0u &&
+        MdoGoalText(Value, "blocker", Goal->Blocker, sizeof(Goal->Blocker), false) &&
+        (!xrtValueObjectHas(Value, XRT_STR_LITERAL("wait_task_id")) ||
+            MdoQueueUInt(Value, "wait_task_id", &Goal->WaitTask)) &&
+        (!xrtValueObjectHas(Value, XRT_STR_LITERAL("block_rounds")) ||
+            (MdoQueueUInt(Value, "block_rounds", &Goal->BlockRounds) && Goal->BlockRounds <= 3u)) &&
         MdoGoalText(Value, "epoch", Goal->Epoch, sizeof(Goal->Epoch), false) &&
         MdoQueueUInt(Value, "revision", &Goal->Revision) &&
         MdoQueueUInt(Value, "generation", &Goal->Generation) &&
         MdoQueueUInt(Value, "rounds", &Goal->Rounds) &&
         MdoQueueUInt(Value, "tokens", &Goal->Tokens) &&
+        (!xrtValueObjectHas(Value,XRT_STR_LITERAL("raw_tokens")) ||
+            MdoQueueUInt(Value, "raw_tokens", &Goal->RawTokens)) &&
+        (!xrtValueObjectHas(Value,XRT_STR_LITERAL("unknown_usage")) ||
+            MdoQueueUInt(Value, "unknown_usage", &Goal->UnknownUsage)) &&
         MdoQueueUInt(Value, "token_budget", &Goal->Budget) &&
         MdoQueueUInt(Value, "anchor", &Goal->EventAnchor) &&
         MdoQueueUInt(Value, "agent_run", &Goal->AgentRun) &&
@@ -75,6 +93,7 @@ static bool MdoGoalDecode(const xvalue* Value, MdoGoal* Goal)
         MdoQueueBool(Value, "block_requested", &Goal->BlockRequested) &&
         MdoQueueBool(Value, "recovery_checked", &Goal->RecoveryChecked);
     if (!Ok) return false;
+    if (!xrtValueObjectHas(Value,XRT_STR_LITERAL("raw_tokens"))) Goal->RawTokens = Goal->Tokens;
     for (size_t i = 0u; i < sizeof(MdoGoalStatuses) / sizeof(MdoGoalStatuses[0]); ++i) {
         if (!strcmp(Status, MdoGoalStatuses[i])) {
             Goal->Status = (MdoGoalStatus)i;

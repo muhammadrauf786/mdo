@@ -63,6 +63,15 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
     }
     bool Retry=Lease->Kind==XWORK_MODEL_RETRY || Lease->Kind==XWORK_MODEL_CORRECTION;
     uint32 RetryLimit=Retry ? MdoRecoveryRetryLimit() : 0;
+    /* Consult the live owner outside InstanceLock. An in-flight edit may
+     * have revoked this attempt or changed its budget in either direction. */
+    uint64 GoalLeft=UINT64_MAX;
+    if (!MdoAgentsGoalLimit(Owner,&GoalLeft)) {
+        xrtValueRelease(Preview);
+        MdoAgentsRouteError(Error,"goal_admission_changed","Goal ownership changed before dispatch.");
+        Error->eCode=XLLM_ERROR_CANCELLED;
+        return XWORK_MODEL_REFUSE;
+    }
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn=&Owner->Turn;
     uint64 Total=MdoTokenSum(View->uDemandTokens,View->uMaxOutputTokens);
@@ -72,7 +81,7 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
         Error->eCode=XLLM_ERROR_LIMIT;
     } else if (Owner->TaskCallLimit && Owner->TaskCalls>=Owner->TaskCallLimit)
         MdoAgentsRouteError(Error,"mdo_task_call_limit","Shared task model-call limit reached.");
-    else if ((Owner->GoalToolInstalled && !Owner->GoalRemaining) ||
+    else if ((GoalLeft!=UINT64_MAX && Turn->Usage.Effective>=GoalLeft) ||
              (Owner->TaskTokenLimit && MdoTokenSum(Turn->Tokens,Total)>Owner->TaskTokenLimit))
         MdoAgentsRouteError(Error,"mdo_task_token_limit","The remaining task budget cannot cover this request.");
     else {
@@ -187,6 +196,15 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
         }
         Turn->Tokens=MdoTokenSum(Turn->Tokens>=Reserved?Turn->Tokens-Reserved:0,Used);
         Turn->EstimatedTokens=MdoTokenSum(Turn->EstimatedTokens,Estimated);
+        /* One receipt per route release, covering children, corrections,
+         * compaction and failed attempts that returned billable usage. */
+        if (Usage) {
+            bool Known=(Usage->uReported & XLLM_USAGE_TOTAL) ||
+                ((Usage->uReported & XLLM_USAGE_INPUT) && (Usage->uReported & XLLM_USAGE_OUTPUT));
+            MdoUsageRecord(&Turn->Usage,Usage->uTotalTokens,Usage->uInputTokens,Usage->uOutputTokens,
+                (Usage->uReported & XLLM_USAGE_CACHE_READ) ? Usage->uCachedInputTokens : 0u,Known);
+        } else if (Estimated || Result==XLLM_RESULT_OK)
+            MdoUsageRecord(&Turn->Usage,0u,0u,0u,0u,false);
         if (Usage) {
             Owner->InputTokens=MdoTokenSum(Owner->InputTokens,Usage->uInputTokens);
             Owner->OutputTokens=MdoTokenSum(Owner->OutputTokens,Usage->uOutputTokens);

@@ -284,11 +284,12 @@ test("an active goal follows the run wait even if the live update was missed", a
   const pending = { status: "active", resume_pending: true };
   for (const [execution_state, key] of Object.entries({
     waiting_queue: "goal.state.waiting_queue", waiting_turn: "goal.state.waiting_turn",
-    waiting_recovery: "goal.state.waiting", running: "goal.state.running",
+    waiting_recovery: "goal.state.waiting", running: "goal.state.running", waiting_task: "goal.state.waiting_task",
     waiting_request_limit: "recovery.waiting.requestLimit", waiting_allowance: "recovery.waiting.allowance",
     waiting_quota_reset: "recovery.waiting.quotaReset", stopping: "task.stopping", finishing: "task.finishing",
   })) assert.equal(goalStateKey({ ...pending, execution_state }), key);
   assert.equal(goalStateKey({ ...pending, status: "paused", execution_state: "running" }), "goal.state.paused");
+  assert.equal(goalStateKey({ ...pending, status: "paused", round_pending: true, execution_state: "stopping" }), "task.stopping");
   assert.equal(goalStateKey(pending), "recovery.continuing");
 });
 

@@ -19,6 +19,8 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project,
     bool UserOrigin, bool Continuation, MdoGoalRecovery* Recovery, bool* MarkRound, xwork_error* Error);
 bool MdoGoalOwnsTurn(const char* Project, const char* Session, const char* RunId);
 bool MdoGoalPauseForStop(const char* Project, const char* Session, const char* RunId);
+bool MdoGoalCloseReplacedTurn(MdoAgentSession* Agent, cstr Project, cstr Session,
+    cstr Run, xwork_error* Error);
 void MdoSessionGoalMark(MdoSession* Session, uint64 AgentRunId,
     const char* ManagedRunId, bool Continuation);
 

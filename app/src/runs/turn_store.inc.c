@@ -55,6 +55,10 @@ bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
         (!xrtValueObjectGet(Data, XRT_STR_LITERAL("retries")) ||
             (MdoTurnNumber(Data, "retries", &Retries) && Retries <= UINT32_MAX)) &&
         MdoTurnNumber(Data, "limit", &Limit) && Limit <= UINT32_MAX &&
+        (!xrtValueObjectGet(Data, XRT_STR_LITERAL("attempt_raw")) ||
+            (MdoTurnNumber(Data, "attempt_raw", &Turn->Usage.Raw) &&
+             MdoTurnNumber(Data, "attempt_effective", &Turn->Usage.Effective) &&
+             MdoTurnNumber(Data, "attempt_unknown", &Turn->Usage.Unknown))) &&
         (!xrtValueObjectGet(Data, XRT_STR_LITERAL("tokens")) ||
             (MdoTurnNumber(Data, "tokens", &Turn->Tokens) &&
              MdoTurnNumber(Data, "estimated_tokens", &Turn->EstimatedTokens) &&
@@ -131,10 +135,13 @@ static int MdoTurnEncode(const MdoTurnRecovery* Turn, char Buffer[1024])
         "{\"version\":1,\"id\":\"%s\",\"run\":\"%s\",\"state\":\"%s\","
         "\"action\":\"%s\",\"reason\":\"%s\",\"calls\":%u,\"limit\":%u,"
         "\"tokens\":%llu,\"estimated_tokens\":%llu,\"token_limit\":%u,"
+        "\"attempt_raw\":%llu,\"attempt_effective\":%llu,\"attempt_unknown\":%llu,"
         "\"retries\":%u,\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"first_event\":%llu,\"guard\":\"%s\"%s%s%s}\n",
         Turn->Id, Turn->Attempt, Turn->State, Turn->Action, Turn->Reason,
         Turn->Calls, Turn->Limit, (unsigned long long)Turn->Tokens,
         (unsigned long long)Turn->EstimatedTokens, Turn->TokenLimit,
+        (unsigned long long)Turn->Usage.Raw, (unsigned long long)Turn->Usage.Effective,
+        (unsigned long long)Turn->Usage.Unknown,
         Turn->Retries, Turn->Resumes, Turn->Automatic,
         (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, (unsigned long long)Turn->EventFloor, Turn->Guard,
         Turn->Repeat[0] ? ",\"repeat\":\"" : "", Turn->Repeat, Turn->Repeat[0] ? "\"" : "");
@@ -303,6 +310,7 @@ static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunSt
         else xrtClearError();
     }
     snprintf(Turn->Attempt, sizeof(Turn->Attempt), "%s", Run->Id);
+    memset(&Turn->Usage,0,sizeof(Turn->Usage));
     Turn->Sequence = 0u;
     Turn->Guard[0] = 0;
     if (!MdoTurnGuard(Agent, "admission", NULL, Turn->Guard)) xrtClearError();

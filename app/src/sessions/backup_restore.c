@@ -45,8 +45,8 @@ static bool MdoRestoreGoal(MdoSessionBackup* Copy, const MdoSessionBackupLimits*
         Ok = MdoRestoreSet(Root, "status", xrtValueString(XRT_STR_LITERAL("paused"))) &&
              MdoRestoreSet(Root, "reason", xrtValueString(XRT_STR_LITERAL("review_run")));
     }
-    const char* Empty[] = { "run", "interrupted_run", "epoch", NULL };
-    const char* Zero[] = { "anchor", "agent_run", "idle_rounds", NULL };
+    const char* Empty[] = { "run", "interrupted_run", "retired_run", "epoch", NULL };
+    const char* Zero[] = { "anchor", "agent_run", "idle_rounds", "wait_task_id", "block_rounds", NULL };
     const char* Flags[] = { "running", "new_evidence", "finish_requested",
         "block_requested", "recovery_checked", NULL };
     for (size_t i=0; Ok && Empty[i]; ++i)

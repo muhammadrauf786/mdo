@@ -641,6 +641,7 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         Entry->Info.Turn.Limit = AgentInfo.TurnCallLimit;
         Entry->Info.Turn.Tokens = AgentInfo.TurnTokens;
         Entry->Info.Turn.EstimatedTokens = AgentInfo.TurnEstimatedTokens;
+        Entry->Info.Turn.Usage = AgentInfo.AttemptUsage;
         Entry->Info.Turn.TokenLimit = AgentInfo.TurnTokenLimit;
         Entry->Info.Result = AgentInfo.Run.eResult;
         snprintf(Entry->Info.ModelId, sizeof(Entry->Info.ModelId), "%s", AgentInfo.ModelId);
@@ -1105,7 +1106,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
     if (Options->GoalContinuation && !Options->Resume) {
         bool RecoveryRequired = false;
         if (!MdoAgentSessionRecoveryRequired(Agent, &RecoveryRequired, Error)) goto publish;
-        if (RecoveryRequired) {
+        if (RecoveryRequired && !MdoGoalCloseReplacedTurn(Agent, Options->ProjectId,
+                Options->SessionId, Reserved.Id, Error)) {
             MdoRunsError(Error, XWORK_ERROR_CONTEXT, "goal_recovery_required");
             goto publish;
         }

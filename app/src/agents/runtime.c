@@ -162,7 +162,9 @@ typedef struct MdoAgentOwner {
     MdoAgentRoute LiveRoute;
     MdoModelBinding OnlineBinding;
     uint64 GoalAgentId;
-    uint64 GoalRemaining, GoalUsed;
+    uint64 GoalLimit;
+    uint32 GoalRevision;
+    MdoGoalBudgetFn GoalBudget;
     bool GoalBound;
     bool GoalEligible, GoalToolInstalled, GoalRequired;
     cstr GoalSchema, GoalDescription; /* Static native definition, never a hook-owned buffer. */
@@ -252,21 +254,9 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
             Event->sFinishReason : NULL;
         xrtMutexUnlock(Owner->InstanceLock);
     }
-    if (Owner->GoalToolInstalled && (Event->eKind == XWORK_EVENT_AGENT_START ||
-        Event->eKind == XWORK_EVENT_MODEL_DONE)) {
+    if (Owner->GoalToolInstalled && Event->eKind == XWORK_EVENT_AGENT_START && !Event->uAgentDepth) {
         xrtMutexLock(Owner->InstanceLock);
-        if (Event->eKind == XWORK_EVENT_AGENT_START && !Event->uAgentDepth)
-            Owner->GoalAgentId = Event->uAgentId;
-        if (Event->eKind == XWORK_EVENT_MODEL_DONE && Event->bSuccess) {
-            uint64 Used = Event->tUsage.uTotalTokens;
-            if (!Used) {
-                uint64 Input = Event->tUsage.uInputTokens, Output = Event->tUsage.uOutputTokens;
-                Used = Input <= UINT64_MAX - Output ? Input + Output : UINT64_MAX;
-            }
-            Owner->GoalUsed = Used > UINT64_MAX - Owner->GoalUsed ? UINT64_MAX : Owner->GoalUsed + Used;
-            if (Owner->GoalRemaining != UINT64_MAX)
-                Owner->GoalRemaining = Used >= Owner->GoalRemaining ? 0u : Owner->GoalRemaining - Used;
-        }
+        Owner->GoalAgentId = Event->uAgentId;
         xrtMutexUnlock(Owner->InstanceLock);
     }
     if(Event->eKind==XWORK_EVENT_AGENT_START&&Event->uAgentId&&
@@ -311,18 +301,62 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
     return Ok;
 }
 
+/* Children share the root attempt. Never take the queue lock while holding
+ * InstanceLock, including when an approval returns on another thread. */
+static bool MdoAgentsGoalLimit(MdoAgentOwner* Owner, uint64* Limit)
+{
+    *Limit=UINT64_MAX;
+    if (!Owner->GoalBudget) return true;
+    char Run[MDO_RUN_ID_CAPACITY];
+    xrtMutexLock(Owner->InstanceLock);
+    bool Bound=Owner->GoalBound;
+    uint32 Previous=Owner->GoalRevision;
+    if (Bound) {
+        *Limit=Owner->GoalLimit;
+        memcpy(Run,Owner->Turn.Attempt,sizeof(Run));
+    }
+    xrtMutexUnlock(Owner->InstanceLock);
+    if (!Bound) return true;
+    uint32 Current=Previous;
+    if (!Owner->GoalBudget(Owner->ProductProject,Owner->ProductSession,Run,&Current,Limit)) return false;
+    if (Current!=Previous) {
+        xrtMutexLock(Owner->InstanceLock);
+        if (Owner->GoalRevision==Previous) {
+            Owner->GoalRevision=Current;
+            Owner->GoalLimit=*Limit;
+        }
+        xrtMutexUnlock(Owner->InstanceLock);
+    }
+    return true;
+}
+
 static xwork_permission_decision MdoAgentsOwnedPermission(void* Data, const xwork_permission_request* Request)
 {
     MdoAgentOwner* Owner = Data;
+    uint64 Limit;
+    if (!MdoAgentsGoalLimit(Owner,&Limit)) return XWORK_PERMISSION_DENY;
     bool Goal = false;
     xrtMutexLock(Owner->InstanceLock);
+    bool Exhausted=Limit!=UINT64_MAX && Owner->Turn.Usage.Effective>=Limit;
     if (Request && Owner->GoalToolInstalled && Owner->GoalAgentId &&
         Request->uAgentId == Owner->GoalAgentId && Request->uEffects == XWORK_TOOL_EFFECT_SCHEDULE &&
         Request->sToolName && !strcmp(Request->sToolName, "goal") &&
         (!Request->pCancel || !xrtCancelRequested(Request->pCancel)) &&
         (!Request->uDeadline || !MdoDeadlineExpired(Request->uDeadline))) Goal = true;
     xrtMutexUnlock(Owner->InstanceLock);
-    return Goal ? XWORK_PERMISSION_ALLOW : MdoApprovalOnPermission(Owner->ApprovalScope, Request);
+    if (Goal) return XWORK_PERMISSION_ALLOW;
+    if (Exhausted) return XWORK_PERMISSION_DENY;
+    xwork_permission_decision Decision=MdoApprovalOnPermission(Owner->ApprovalScope, Request);
+    /* A write approval can stay open while the user lowers the budget or
+     * replaces the goal. Permission to write does not restore that budget. */
+    if (Decision==XWORK_PERMISSION_ALLOW && Owner->GoalBudget) {
+        if (!MdoAgentsGoalLimit(Owner,&Limit)) return XWORK_PERMISSION_DENY;
+        xrtMutexLock(Owner->InstanceLock);
+        Exhausted=Limit!=UINT64_MAX && Owner->Turn.Usage.Effective>=Limit;
+        xrtMutexUnlock(Owner->InstanceLock);
+        if (Exhausted) return XWORK_PERMISSION_DENY;
+    }
+    return Decision;
 }
 static bool MdoAgentsOwnerEvent(void* User,const xwork_event* Event){MdoAgentOwner* Owner=User;return MdoAgentsForwardEvent(Owner,Owner->ExternalEvent,Owner->ExternalEventData,Event);}
 static bool MdoAgentsRunEvent(void* User,const xwork_event* Event){MdoAgentRun* Run=User;return MdoAgentsForwardEvent(Run->Session->Owner,Run->ExternalEvent,Run->ExternalEventData,Event);}
@@ -2315,16 +2349,12 @@ done:
     return Ok;
 }
 
-void MdoAgentSessionBindGoal(MdoAgentSession* Session, uint64 Budget, uint64 Tokens)
+void MdoAgentSessionBindGoal(MdoAgentSession* Session)
 {
     MdoAgentOwner* Owner=Session->Owner;
     xrtMutexLock(Owner->InstanceLock);
     Owner->GoalBound=true;
     Owner->GoalRequired=true;
-    if (Budget) {
-        uint64 Left=Budget>Tokens?Budget-Tokens:0;
-        Owner->GoalRemaining=Left>Owner->GoalUsed?Left-Owner->GoalUsed:0;
-    }
     xrtMutexUnlock(Owner->InstanceLock);
 }
 
@@ -2334,7 +2364,8 @@ bool MdoAgentSessionAllowsGoal(const MdoAgentSession* Session)
 }
 
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
-    const xwork_tool_definition* Tool, const xwork_agent** Owner, bool Required, uint64 GoalRemaining, xwork_error* Error)
+    const xwork_tool_definition* Tool, const xwork_agent** Owner, bool Required,
+    MdoGoalBudgetFn Budget, xwork_error* Error)
 {
     if (!Session || !Tool || !Owner || Session->InteractiveToolData ||
         !xworkAgentRegisterTool(Session->Agent, Tool, Error)) return false;
@@ -2343,7 +2374,7 @@ bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
     Session->Owner->GoalRequired = Required;
     Session->Owner->GoalSchema = Tool->sParametersJson;
     Session->Owner->GoalDescription = Tool->sDescription;
-    Session->Owner->GoalRemaining = GoalRemaining;
+    Session->Owner->GoalBudget = Budget;
     *Owner = Session->Agent;
     return true;
 }
@@ -2650,6 +2681,7 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->TurnRetries = Owner->Turn.Retries;
     Info->TurnTokens = Owner->Turn.Tokens;
     Info->TurnEstimatedTokens = Owner->Turn.EstimatedTokens;
+    Info->AttemptUsage = Owner->Turn.Usage;
     Info->TurnTokenLimit = Owner->TaskTokenLimit;
     Info->RejectedWithoutDelivery = Owner->RejectedWithoutDelivery;
     Info->TurnCallLimit = Owner->TaskCallLimit;

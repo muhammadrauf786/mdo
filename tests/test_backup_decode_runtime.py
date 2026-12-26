@@ -403,8 +403,13 @@ class Probe(UploadProbe):
         for key, bad in (("max_output_tokens", 2**32), ("max_input_tokens", -1),
                          ("window_mode", 3), ("journal_durability", 2), ("prune_trigger", "0.75"),
                          ("compact_trigger", 0.0), ("compact_trigger", 1.1), ("summary_style", "unknown"),
-                         ("context_window_tokens", 0), ("summary_min_tokens", 2**32-1)):
+                         ("context_window_tokens", 0), ("summary_min_tokens", 2**32)):
             bad_snapshot(f"snapshot config {key}", lambda root, key=key, bad=bad: root["config"].update({key: bad}))
+        # A zero maximum is unbounded. Test the minimum/maximum invariant
+        # with an explicit output ceiling as well as the uint32 bound above.
+        bad_snapshot("snapshot config summary_min_tokens above cap",
+                     lambda root: root["config"].update(max_output_tokens=1024,
+                         summary_max_tokens=128, summary_min_tokens=2**32-1))
         for key, bad in (("sequence", 0), ("sequence", 3), ("turn", 2), ("role", 4),
                          ("flags", 4), ("content", {}), ("reasoning", False),
                          ("tool_call_id", 1), ("tool_calls", None), ("content", "before\x00after")):

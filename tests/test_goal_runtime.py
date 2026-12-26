@@ -72,7 +72,9 @@ def check(host):
                                      evidence="Checked " + " " * n + "one item.\n")
                 elif "finish fixture" in content and goal_tool:
                     arguments = dict(action="update", generation=1,
-                                     evidence="Fixture test exited with code 0.", result="complete")
+                                     evidence="Fixture test exited with code 0.", result="complete",
+                                     **({"checks": ["Fixture test exited with code 0."]}
+                                        if "Fixture test passes" in content else {}))
                 elif forbidden_fixture and goal_tool:
                     arguments = dict(action="get")
             goal_schemas.append(goal_tool)
@@ -170,7 +172,7 @@ def check(host):
             assert source.count(marker) == 1
             goal_source.write_text(source.replace(marker, """static unsigned reads;
     if (++reads == 1u) return false;
-    if (reads == 2u) { *Done = *Success = false; *Tokens = 0u; return true; }
+    if (reads == 2u) { *Done = *Success = false; memset(Usage,0,sizeof(*Usage)); return true; }
     """ + marker), encoding="utf-8")
             # Fail one read *after* an automatic goal reservation. The next
             # attempt must reuse the same recovery, including pending calls.

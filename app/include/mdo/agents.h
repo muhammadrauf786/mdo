@@ -137,6 +137,7 @@ typedef struct MdoAgentRunInfo {
     const char* ModelWait; /* Static wait classification for the root call, or NULL. */
     uint32 TurnCalls, TurnCallLimit, TurnRetries;
     uint64 TurnTokens, TurnEstimatedTokens;
+    MdoAttemptUsage AttemptUsage;
     uint32 TurnTokenLimit;
     bool RejectedWithoutDelivery;
     uint64 InputTokens, OutputTokens; /* provider-reported usage for this runtime */
@@ -188,10 +189,12 @@ bool MdoAgentSessionWithCheckpoint(MdoAgentSession* Session,
  * a root run claim alone does not freeze an asynchronous child Agent. */
 bool MdoAgentSessionWithQuiescentCheckpoint(MdoAgentSession* Session,
     MdoAgentCheckpointReadFn Read, void* UserData, xwork_error* Error);
-void MdoAgentSessionBindGoal(MdoAgentSession* Session, uint64 Budget, uint64 Tokens);
+void MdoAgentSessionBindGoal(MdoAgentSession* Session);
 bool MdoAgentSessionAllowsGoal(const MdoAgentSession* Session);
+typedef bool (*MdoGoalBudgetFn)(cstr Project, cstr Session, cstr Run, uint32* Revision, uint64* Limit);
 bool MdoAgentSessionInstallInteractiveTool(MdoAgentSession* Session,
-    const xwork_tool_definition* Tool, const xwork_agent** Owner, bool Required, uint64 GoalRemaining, xwork_error* Error);
+    const xwork_tool_definition* Tool, const xwork_agent** Owner, bool Required,
+    MdoGoalBudgetFn Budget, xwork_error* Error);
 /* SDK UI lifecycle only: record one observed failed call after its driver drains. */
 bool MdoAgentSessionRecordToolFailure(MdoAgentSession*,const xwork_event*,xwork_error*);
 bool MdoAgentSessionLastSequence(MdoAgentSession* Session,

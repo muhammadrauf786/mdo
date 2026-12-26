@@ -25,13 +25,18 @@ static bool Probe(void) {
     V.Calls=1;
     REQUIRE(MdoTurnEncode(&V,Small)>0);
     V.Calls=12345; V.Tokens=123456;
+    MdoUsageRecord(&V.Usage,1025,1000,25,900,true);
+    MdoUsageRecord(&V.Usage,0,1000,25,900,true);
+    MdoUsageRecord(&V.Usage,0,0,0,0,false);
     REQUIRE(MdoTurnEncode(&V,Large)>0);
     REQUIRE(MdoTurnPath("default","sample",Path));
     REQUIRE(MdoHomeAtomicWrite(Path,Small,strlen(Small),false));
     Replacement=Large;
     REQUIRE(MdoTurnRead("default","sample",&Out) && Out.Calls==12345 && Out.Tokens==123456);
+    REQUIRE(Out.Usage.Raw==2050 && Out.Usage.Effective==250 && Out.Usage.Unknown==1);
     Replacement=Small;
     REQUIRE(MdoTurnRead("default","sample",&Out) && Out.Calls==1 && Out.Tokens==0);
+    REQUIRE(!Out.Usage.Raw && !Out.Usage.Effective && !Out.Usage.Unknown);
     REQUIRE(MdoHomeRemove(Path,false) && MdoTurnLedgerPath("default","sample",Path));
     REQUIRE(MdoHomeAtomicWrite(Path,Small,strlen(Small),false));
     Replacement=Large;
