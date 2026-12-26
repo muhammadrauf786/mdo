@@ -61,7 +61,7 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
         if (!Preview) { Error->eCode=XLLM_ERROR_OUT_OF_MEMORY; return XWORK_MODEL_REFUSE; }
         MdoAgentsMeasureCatalog(Owner,Instance,View,&Estimate,false);
     }
-    bool Retry=Lease->Kind!=XWORK_MODEL_INITIAL;
+    bool Retry=Lease->Kind==XWORK_MODEL_RETRY || Lease->Kind==XWORK_MODEL_CORRECTION;
     uint32 RetryLimit=Retry ? MdoRecoveryRetryLimit() : 0;
     xrtMutexLock(Owner->InstanceLock);
     MdoTurnRecovery* Turn=&Owner->Turn;
@@ -126,6 +126,14 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
         Lease->Provider.OnFailure(Lease->Provider.pLease,Error,Exchanged,Failure);
         if (Failure->eMode==XWORK_MODEL_RETRY_DENY) return;
     }
+    /* A replacement draft is a new, budgeted generation. Its interrupted
+     * predecessor already has a receipt. Only xwork may decide to discard it,
+     * before a tool is dispatched. Never rotate a key on ambiguous upload. */
+    if (Lease->Online && Exchanged && (Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+        (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered))) {
+        if (Lease->Root) Lease->Owner->RootRequestId[0]=0;
+        else if (Lease->Instance) Lease->Instance->ModelRequestId[0]=0;
+    }
     /* A timed wake gets one exchange. A configuration refusal needs
      * time for an operator to repair it, not a burst of short retries. */
     if (Exchanged && Lease->Root && !Lease->Online && Lease->Owner->DeferRejected &&
@@ -174,7 +182,8 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
          * in the live workbench counts. A cancelled start may have no exchange. */
         if (Lease->Root && (Usage || Lease->Exchanged || (Error && Error->tDiagnostics.uAttemptCount))) {
             ++Owner->LiveModels;
-            if (!Lease->Summary && Lease->Kind!=XWORK_MODEL_RETRY) ++Owner->LiveTurns;
+            if (!Lease->Summary && Lease->Kind!=XWORK_MODEL_RETRY &&
+                Lease->Kind!=XWORK_MODEL_RECONNECT) ++Owner->LiveTurns;
         }
         Turn->Tokens=MdoTokenSum(Turn->Tokens>=Reserved?Turn->Tokens-Reserved:0,Used);
         Turn->EstimatedTokens=MdoTokenSum(Turn->EstimatedTokens,Estimated);
@@ -234,7 +243,10 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
      * request identifiers. A new prompt, including a repair, starts a new id. */
     char* Id=Lease->Root ? Owner->RootRequestId : Instance ? Instance->ModelRequestId : NULL;
     if (Id) {
-        if ((Attempt->eKind!=XWORK_MODEL_RETRY || !Id[0]) && !MdoModelRequestId(Id))
+        if (Attempt->eKind==XWORK_MODEL_RECONNECT && !Id[0])
+            return MdoAgentsRouteError(Error,"request_already_exists","Original request identity unavailable.");
+        if (((Attempt->eKind!=XWORK_MODEL_RETRY && Attempt->eKind!=XWORK_MODEL_RECONNECT) ||
+             !Id[0]) && !MdoModelRequestId(Id))
             return MdoAgentsRouteError(Error,"profile_headers_invalid","Cannot generate a model request identifier.");
         Options.RequestId=Id;
     }
@@ -293,6 +305,9 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
             return false;
         }
         if (!Bound) return false;
+        if (Attempt->eKind==XWORK_MODEL_RECONNECT &&
+            (!Lease->Online || !MdoModelCheckReceipt(&Lease->Provider,Attempt->uDeadline,Error)))
+            return false;
     }
     *Route=Lease->Provider;
     Route->pLease=Lease;

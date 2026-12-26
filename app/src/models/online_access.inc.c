@@ -115,6 +115,7 @@ typedef struct MdoModelLease {
     bool Online, Cooling;
     const char* Model;
     char Identity[65];
+    char RequestId[33];
 } MdoModelLease;
 
 static uint32 MdoModelLimitDelay(const xllm_error* Error)
@@ -129,6 +130,85 @@ static void MdoModelLeaseFailure(void* Data, const xllm_error* Error, bool Excha
     /* Match the shared member/model admission window. Only xwork waits. */
     if (Lease->Online && Exchanged && MdoModelsRateLimited(MdoModelErrorKind(Error)))
         Failure->uMinimumDelayMs=MdoModelLimitDelay(Error);
+    if (!Lease->Online || !Lease->RequestId[0]) return;
+    if (!Exchanged && MdoModelsCode(Error,"gateway_probe_unavailable")) {
+        Failure->eMode=XWORK_MODEL_RETRY_RECONNECT;
+    } else if (Exchanged && Error->tDiagnostics.bIdempotencyKeyPresent &&
+               !Error->tDiagnostics.bModelDataDelivered &&
+               ((!Error->iHttpStatus && !strcmp(MdoModelErrorKind(Error),"network")) ||
+                (Error->iHttpStatus==503 && MdoModelsCode(Error,"gateway_draining")))) {
+        Failure->eMode=XWORK_MODEL_RETRY_RECONNECT;
+    }
+}
+
+/* Only the managed gateway supports this contract. The GET is a small,
+ * cancellable check, never a generation. Admission of the subsequent POST
+ * must still enforce the same unique key in case the first upload races us. */
+bool MdoModelCheckReceipt(const xwork_model_route* Route, uint64 Deadline, xllm_error* Error)
+{
+    MdoModelLease* Lease=Route->pLease;
+    if (!Lease || !Lease->Online || !Lease->RequestId[0] || !Lease->Access.Token) {
+        Error->eCode=XLLM_ERROR_AUTH;
+        return false;
+    }
+    Lease->Access.ProbeOnly=true;
+    uint64 Now=xllmClockUs();
+    if (Deadline && Deadline<=Now) { Error->eCode=XLLM_ERROR_TIMEOUT; return false; }
+    char Authorization[4112];
+    int Size=snprintf(Authorization,sizeof(Authorization),"Bearer %s",Lease->Access.Token);
+    char* Url=MdoModelsOnlineJoin(Lease->Authority.Origin,"/api/v1/ai/request-status");
+    if (!Url || Size<=7 || (size_t)Size>=sizeof(Authorization)) {
+        Error->eCode=Url?XLLM_ERROR_AUTH:XLLM_ERROR_OUT_OF_MEMORY;
+        xrtFree(Url);
+        xrtSecureZero(Authorization,sizeof(Authorization));
+        return false;
+    }
+    XS_FetchHeader Headers[]={{"Authorization",Authorization},{"Idempotency-Key",Lease->RequestId},
+                              {"Cache-Control","no-store"},{"Accept","application/json"}};
+    XS_FetchRequest Q={0};
+    XS_FetchResponse R={0};
+    Q.Size=sizeof(Q); Q.Version=XS_FETCH_REQUEST_VERSION;
+    Q.Method="GET"; Q.Url=Url; Q.Headers=Headers; Q.HeaderCount=4;
+    Q.Timeout=Deadline && Deadline-Now<5000000u ? Deadline-Now : 5000000u;
+    Q.IdleTimeout=Q.Timeout; Q.MaxBodyBytes=4096u; Q.Cancel=Lease->Access.Cancel;
+    bool Received=xsFetch(&Q,&R);
+    xrtSecureZero(Authorization,sizeof(Authorization));
+    xrtFree(Url);
+    bool Ready=false;
+    if (xrtCancelRequested(Lease->Access.Cancel)) Error->eCode=XLLM_ERROR_CANCELLED;
+    else if (Deadline && xllmClockUs()>=Deadline) Error->eCode=XLLM_ERROR_TIMEOUT;
+    else if (!Received || R.Status==429 || R.Status>=500) {
+        Error->eCode=XLLM_ERROR_NETWORK;
+        strcpy(Error->sProviderCode,"gateway_probe_unavailable");
+    } else if (R.Status==404) {
+        /* Existing first-party gateways predate the receipt lookup but
+         * already atomically reject a repeated key with 409 or 422. */
+        Ready=true;
+    } else if (R.Status==401 || R.Status==403) {
+        Error->eCode=XLLM_ERROR_AUTH;
+        Error->iHttpStatus=R.Status;
+    } else {
+        xvalue* Root=R.Status==200 && R.Body ?
+            xrtJsonParse(xrtStrViewN((cstr)R.Body,R.BodySize)) : NULL;
+        const xvalue* Data=Root?xrtValueObjectGet(Root,XRT_STR_LITERAL("data")):NULL;
+        xstrview Key={0},State={0};
+        uint64 Code=1;
+        bool Match=Data && MdoModelsUnsigned(xrtValueObjectGet(Root,XRT_STR_LITERAL("code")),&Code) && !Code &&
+            MdoModelsString(xrtValueObjectGet(Data,XRT_STR_LITERAL("key")),&Key) &&
+            MdoModelsViewEqual(Key,Lease->RequestId) &&
+            MdoModelsString(xrtValueObjectGet(Data,XRT_STR_LITERAL("state")),&State) && State.Size;
+        bool HasReceipt=Match && xrtValueObjectHas(Data,XRT_STR_LITERAL("request_id"));
+        Ready=Match && !HasReceipt && MdoModelsViewEqual(State,"absent");
+        xrtValueRelease(Root);
+        if (!Ready) {
+            Error->eCode=XLLM_ERROR_UPSTREAM;
+            strcpy(Error->sProviderCode,HasReceipt?"request_already_exists":"request_unconfirmed");
+            strcpy(Error->sMessage,"Check the original request before continuing.");
+        }
+    }
+    xsFetchResponseUnit(&R);
+    if (Ready) Lease->Access.ProbeOnly=false;
+    return Ready;
 }
 
 static void MdoModelLeaseRelease(void* Data, xllm_result Result,
@@ -210,6 +290,17 @@ bool MdoModelAcquireRoute(const MdoModelCatalog* Catalog, xllm_client* Borrowed,
         if (Lease->Access.MemberId)
             snprintf(Lease->Identity,sizeof(Lease->Identity),"mdo-online/member/%llu",
                 (unsigned long long)Lease->Access.MemberId);
+        if (Options->RequestId) {
+            if (!Lease->Access.MemberId || strlen(Options->RequestId)!=32u ||
+                strspn(Options->RequestId,"0123456789abcdef")!=32u) {
+                Error->eCode=XLLM_ERROR_INVALID_ARGUMENT;
+                return false;
+            }
+            memcpy(Lease->RequestId,Options->RequestId,33u);
+            Lease->Headers.Fields[0]=(xllm_header){"Idempotency-Key",Lease->RequestId};
+            Route->pHeaders=Lease->Headers.Fields;
+            Route->iHeaderCount=1;
+        }
         Route->pCancel=Lease->Access.Cancel;
         Route->iMaxRequestBodyBytes=32u*1024u*1024u;
         Route->pClient=Lease->Owned=MdoModelClientCreateAuth(Catalog,Options,NULL,Error,Lease->Access.Token,NULL);

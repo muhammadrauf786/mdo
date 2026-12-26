@@ -96,6 +96,7 @@ bool MdoModelDiscoveryHeaders(xhttprequest*, const xvalue*, cstr Protocol, cstr 
  * The caller owns any cached configured client supplied as Borrowed. */
 bool MdoModelAcquireRoute(const MdoModelCatalog*, xllm_client* Borrowed,
     const MdoModelClientOptions*, xcancel*, uint64, uint64* Member, xwork_model_route*, xllm_error*);
+bool MdoModelCheckReceipt(const xwork_model_route*, uint64 Deadline, xllm_error*);
 xllm_result MdoModelGenerate(const MdoModelCatalog*, xllm_client*, const MdoModelClientOptions*,
     const xllm_request*, const xllm_stream_callbacks*, xllm_response**, xllm_error*);
 
@@ -120,6 +121,7 @@ typedef struct MdoModelOnlineAccess {
     xcancel* Cancel;
     void* Handle;
     uint64 MemberId;
+    bool ProbeOnly; /* A receipt check that did not lead to a model POST. */
 } MdoModelOnlineAccess;
 
 typedef enum MdoModelLoginState {

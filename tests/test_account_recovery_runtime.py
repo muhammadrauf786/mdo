@@ -17,6 +17,7 @@ def main():
     args = parser.parse_args()
     cases = [
         ('test_online_model_auth_retry.py', []),
+        ('test_online_model_reconnect.py', []),
         ('test_online_model_auth_account.py', []),
         ('test_agent_account_recovery.py', []),
         ('test_agent_account_recovery.py', ['--request-quota']),

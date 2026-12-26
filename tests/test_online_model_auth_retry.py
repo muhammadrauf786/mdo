@@ -76,9 +76,13 @@ void ServiceInit(XS_HostInfo* Host) {
     MdoModelClientOptions Options;MdoModelClientOptionsInit(&Options);
     Options.ModelId="mdo-online.ornith-1.5-35b";
     Options.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;Options.MaxOutputTokens=64u;
+#ifdef MDO_RECONNECT_FIXTURE
+    const char* Names[]={"upload","tool","accepted","race","legacy","drain","unknown","hook-stop","deadline"};
+#else
     const char* Names[]={"renew","expired-again","backoff-expiry","business","budget",
         "cancel","deadline","partial","hook-stop","preexpired","cancelled","nullable-error",
         "wait-recover","wait-exhausted","wait-reset","wait-unavailable","wait-ready","login-code-403"};
+#endif
     for (unsigned i=0;i<sizeof(Names)/sizeof(Names[0]);++i) {
         Case=Names[i];Fresh=false;Acquired=Released=Waits=0u;
         AccountCancel=xrtCancelCreate();xcancel* UserCancel=xrtCancelCreate();
@@ -106,7 +110,15 @@ void ServiceInit(XS_HostInfo* Host) {
         } else {
             MdoAgentSession* S=OnlineSession();
             uint64 Deadline=MdoDeadlineAfterUs(!strcmp(Case,"deadline")?350000u:8000000u);
-            Result=OnlineRun(S,Case,UserCancel,Deadline,&O,&Calls,&Error);
+            const char* Prompt=Case;
+#ifdef MDO_RECONNECT_FIXTURE
+            static char Upload[160000];
+            if(!strcmp(Case,"upload")){
+                memset(Upload,'x',sizeof(Upload)-1);
+                Prompt=Upload;
+            }
+#endif
+            Result=OnlineRun(S,Prompt,UserCancel,Deadline,&O,&Calls,&Error);
             MdoAgentSessionRelease(S);
         }
         printf("case=%s result=%d kind=%s attempts=%u acquired=%u released=%u deltas=%u retries=%u waits=%u login=%u ms=%llu\n",

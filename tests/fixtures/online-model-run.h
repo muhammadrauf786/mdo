@@ -30,6 +30,9 @@ static MdoAgentSession* OnlineSession(void)
     xwork_error E={0};
     MdoAgentSessionOptions Opt;MdoAgentSessionOptionsInit(&Opt);
     Opt.WorkspaceRoot=".";Opt.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;
+#ifdef MDO_RECONNECT_FIXTURE
+    Opt.WorkspaceRoot=getenv("MDO_RECONNECT_ROOT");
+#endif
     Opt.ModelId="mdo-online.ornith-1.5-35b";Opt.MaxOutputTokens=128;
     Opt.PermissionProfile="read-only";Opt.ReasoningEffort="none";
     MdoAgentSession* S=MdoAgentSessionCreateWithRuntime(MdoBootstrapRuntime(),&Opt,&E);
@@ -49,7 +52,8 @@ static int OnlineRun(MdoAgentSession* S,cstr Name,xcancel* Cancel,uint64 Deadlin
     int Result=Run && MdoAgentRunStart(Run,&E)?
         MdoAgentRunWait(Run,MdoDeadlineAfterUs(12000000u),&R,&E):XWORK_RESULT_ERROR;
     *Error=E.tModelError;*Calls=(unsigned)R.uModelCalls;
-    if(R.uToolCalls || (Result==XWORK_RESULT_OK && (!R.sFinalText || !strstr(R.sFinalText,"completed"))))
+    if(R.uToolCalls!=(!strcmp(Name,"tool")?1u:0u) ||
+       (Result==XWORK_RESULT_OK && (!R.sFinalText || !strstr(R.sFinalText,"completed"))))
         printf("bad_result=1\n");
     xworkRunResultUnit(&R);
     MdoAgentRunDestroy(Run);

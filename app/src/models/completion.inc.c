@@ -91,6 +91,8 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (MdoModelsCode(Error, "membership_required")) return "membership_required";
     if (MdoModelsCode(Error, "login_required")) return "login_required";
     if (MdoModelsCode(Error, "request_already_exists")) return "request_pending";
+    if (MdoModelsCode(Error, "request_unconfirmed") || MdoModelsCode(Error, "idempotency_conflict"))
+        return "request_unconfirmed";
     if (MdoModelsCode(Error, "price_changed")) return "model_changed";
     if (MdoModelsCode(Error, "1313")) return "account_restricted";
     if (xllmErrorIsContextLimit(Error)) return "context_limit";
@@ -170,6 +172,8 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
         "The model provider has restricted this account. Review the account with the provider before continuing.";
     if (!strcmp(Kind, "request_pending")) return
         "The service has already accepted this request. Check its existing receipt before submitting it again.";
+    if (!strcmp(Kind, "request_unconfirmed")) return
+        "The original request could not be verified. Check the existing receipt before continuing.";
     if (!strcmp(Kind, "model_changed")) return
         "The model price or configuration changed. Refresh the model list before continuing.";
     if (!strcmp(Kind, "model_unavailable")) return
@@ -184,7 +188,7 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
     if (!strcmp(Kind, "timeout")) return
         "The model did not finish within the allowed time. Your conversation is saved; you can continue when the service recovers.";
     if (!strcmp(Kind, "network")) return
-        "The connection to the model service could not be restored. Check the network; your conversation is saved and can be continued.";
+        "The model connection was interrupted. Your conversation is saved. Check the request status before continuing.";
     if (!strcmp(Kind, "service_unavailable")) return
         "The model service is temporarily unavailable and automatic recovery did not succeed. Your conversation is saved; try again later.";
     if (!strcmp(Kind, "invalid_response")) return
@@ -217,7 +221,8 @@ cstr MdoModelRecoveryAction(cstr Kind)
 {
     if (!strcmp(Kind, "mdo_retry_storage")) return "check_storage";
     if (!strcmp(Kind, "mdo_task_token_limit")) return "extend_tokens";
-    if (!strcmp(Kind, "request_pending") || !strcmp(Kind, "unsafe_tool_response")) return "check_request";
+    if (!strcmp(Kind, "request_pending") || !strcmp(Kind, "request_unconfirmed") ||
+        !strcmp(Kind, "unsafe_tool_response")) return "check_request";
     if (!strcmp(Kind, "insufficient_balance") || !strcmp(Kind, "quota_exceeded") ||
         !strcmp(Kind, "daily_token_limit") || !strcmp(Kind, "daily_spending_limit") ||
         !strcmp(Kind, "daily_request_limit") || !strcmp(Kind, "global_daily_request_limit") ||
