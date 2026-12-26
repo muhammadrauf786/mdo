@@ -63,9 +63,7 @@ cstr MdoRemotePasswordChange(const xvalue* Body)
         ++g_MdoRemote.Epoch;
         xrtSecureZero(g_MdoRemote.InstallProof,sizeof(g_MdoRemote.InstallProof));
         xrtCancelRequest(g_MdoRemote.ConnectionCancel);
-        g_MdoRemote.Stage=next.AllowRemote?"connecting":"disabled";
-        g_MdoRemote.Error="";
-        MdoRemoteChangedLocked();
+        MdoRemoteStateLocked(next.AllowRemote?"connecting":"disabled","",0u,0u,reset?"password_reset":"password_changed");
         MdoRemoteVerifierRemove(previous);
     }
 done:

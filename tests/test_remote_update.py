@@ -84,6 +84,11 @@ def run(host, website_host, base):
         value = api('/remote')
         return value if value['stage'] == 'online' else None
 
+    def account_ready():
+        # The account profile has its own asynchronous read after sign-in.
+        value = api('/account')
+        return value if value['state'] == 'signed_in' and value.get('profile', {}).get('id') else None
+
     def connect():
         job = api('/connector/devices', dict(action='connect', device_id=device, mode='control'), 202)['job']['id']
         wait(lambda: api('/connector/state')['job']['state'] == 'done')
@@ -105,8 +110,7 @@ def run(host, website_host, base):
         original = launch([str(exe), '--', '--home', home.name], base)
         wait(lambda: request(port, 'GET', '/api/v1/remote')[0] == 200)
         api('/account/login', dict(identifier='remote_update_test', password=PASSWORD, remember=True))
-        wait(lambda: api('/account')['state'] == 'signed_in')
-        account = api('/account')
+        account = wait(account_ready)
         assert account['remembered']
         api('/remote', dict(name='test update', allow_remote=True), 202)
         before = wait(online)
@@ -149,7 +153,7 @@ def run(host, website_host, base):
         first_runtime = rpc.hello['runtime_id']
         original.wait(timeout=65)
         restored = wait(online, 55)
-        after = api('/account')
+        after = wait(account_ready)
         assert after['remembered'] and after['state'] == 'signed_in'
         assert after['profile']['id'] == account['profile']['id']
         assert restored['allow_remote'] and restored['persistent'] and restored['device_id'] == device

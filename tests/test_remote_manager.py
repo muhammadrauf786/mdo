@@ -22,7 +22,7 @@ from channel_e2e import WebSocket
 from remote_website_fixture import remote_website_fixture, WEBSITE_HOST
 
 
-def run(host: Path, website_host: Path, exercise=None, native_hook='', native_routes='', site_setup=None, observe=None, on_launch=None, before_logout=None, cutover=False):
+def run(host: Path, website_host: Path, exercise=None, native_hook='', native_routes='', site_setup=None, observe=None, on_launch=None, before_logout=None, cutover=False, recovery=None):
     port = free_port()
     website, website_port, admin_user, admin_password = remote_website_fixture()
     (ROOT/'.build').mkdir(exist_ok=True)
@@ -130,6 +130,8 @@ def run(host: Path, website_host: Path, exercise=None, native_hook='', native_ro
         device = online['device_id']; assert len(device) == 32 and online['allow_remote'],online
         stored = json.loads((home/'config/remote.json').read_text())
         assert stored['allow_remote'] == online['persistent']
+        if recovery:
+            recovery(app,action,until,login,call,website,website_port,admin,bearer,device,home)
         if cutover:
             # Isolated client host with the real account and device stores.
             # No interaction with an installed client or public identity server.
@@ -200,6 +202,10 @@ def run(host: Path, website_host: Path, exercise=None, native_hook='', native_ro
         call(website_port,'POST','/api/v1/devices/revoke',{'device_id':device},bearer)
         revoked = until(lambda v: not v['allow_remote'] and v['stage'] == 'revoked','revoke closes permission')
         assert revoked['error'] == 'remote_revoked',revoked
+        assert revoked['status'] == 403 and not revoked['close_code'],revoked
+        denied = action('/connector/devices',{'action':'connect','device_id':device,'mode':'control'},False)
+        assert denied['job']['error'] == 'remote_revoked' and denied['job']['status'] == 403,denied
+        assert denied['stage'] == 'revoked' and denied['error'] == 'remote_revoked',denied
         assert not json.loads((home/'config/remote.json').read_text())['allow_remote']
         time.sleep(.6); assert not app()['allow_remote'],'revoke must not reactivate in background'
         action('/remote',{'allow_remote':True,'name':'explicit reactivation'})

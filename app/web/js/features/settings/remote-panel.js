@@ -20,9 +20,10 @@ export function createRemotePanel() {
     panel.querySelector("[data-remote-android]").hidden = snapshot.platform !== "android";
     const stages = { disabled: uiText("devices.stage.disabled", {}, "已关闭"), connecting: uiText("devices.stage.connecting", {}, "正在连接"), reconnecting: uiText("devices.stage.reconnecting", {}, "正在重连"), online: uiText("devices.online", {}, "在线"), revoked: uiText("devices.stage.revoked", {}, "授权已撤销") };
     writeUiText(status, uiMessage(`devices.stage.${snapshot.stage}`, {}, stages[snapshot.stage] || snapshot.stage));
-    if (snapshot.error) status.textContent += ` · ${snapshot.error}`;
+    if (snapshot.error && !["remote_connection_unavailable", "remote_login_required", "remote_revoked"].includes(snapshot.error))
+      status.textContent += " · " + t(`devices.error.${snapshot.error}`, {}, snapshot.error);
     if (failure) status.textContent += ` · ${failure}`;
-    if (snapshot.allow_remote && !snapshot.persistent)
+    if (snapshot.allow_remote && snapshot.device_id && !snapshot.persistent)
       status.textContent += " · " + t("devices.temporary", {}, "此平台只在本次运行中保持授权");
     writeUiText(panel.querySelector("[data-remote-target]"), isRemoteTarget() ?
       uiMessage("devices.targetSettings", { name: targetState().selected.name }, `这些设置作用于目标设备 ${targetState().selected.name}。`) :
@@ -91,7 +92,7 @@ export function createRemotePanel() {
       const until = Date.now() + 20000, job = next.job.id;
       while (Date.now() < until) {
         const state = (await api.get("/remote")).data;
-        if (state.job.id !== job || state.job.state === "failed") throw new Error(state.error || "Device operation changed");
+        if (state.job.id !== job || state.job.state === "failed") throw new Error(state.job.error || state.error || "Device operation changed");
         if (state.job.state === "done") {
           snapshot = state;
           if (receive && receiveSupported) await api.put("/device-transfers/policy", { allow_receive: receive.checked });

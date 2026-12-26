@@ -325,6 +325,7 @@ static int32 MdoAccountWorker(void* Unused)
                     ++g_MdoAccount.ModelCredentialRevision;
                     g_MdoAccount.NextRefresh = 0; g_MdoAccount.RefreshFailures = 0;
                     (void)MdoAccountCredentialSaveLocked(replaced);
+                    if (g_MdoAccount.BindingChanged) g_MdoAccount.BindingChanged(tokens.MemberId,false);
                     MdoAccountResetReadsLocked();
                     if (work.Kind == MDO_ACCOUNT_WORK_EXCHANGE) MdoAccountClearAuthorizationLocked();
                     MdoAccountDispatchReadsLocked();
@@ -336,6 +337,7 @@ static int32 MdoAccountWorker(void* Unused)
                         if (revoked) {
                             MdoAccountClearTokensLocked();
                             g_MdoAccount.ExpiredMemberId = work.Tokens.MemberId;
+                            if (g_MdoAccount.BindingChanged) g_MdoAccount.BindingChanged(work.Tokens.MemberId,true);
                         }
                         else {
                             if (status == 401) g_MdoAccount.Tokens.Expires = 0;
@@ -595,6 +597,7 @@ bool MdoAccountLogout(void)
     xrtSecureZero(&g_MdoAccount.Work, sizeof(g_MdoAccount.Work));
     if (g_MdoAccount.Tokens.Access[0]) (void)MdoAccountQueueLocked(MDO_ACCOUNT_WORK_LOGOUT);
     MdoAccountNewSessionLocked(); MdoAccountClearTokensLocked(); MdoAccountClearAuthorizationLocked();
+    if (g_MdoAccount.BindingChanged) g_MdoAccount.BindingChanged(0u,false);
     xrtValueRelease(g_MdoAccount.Profile); g_MdoAccount.Profile = NULL;
     xrtValueRelease(g_MdoAccount.Usage); g_MdoAccount.Usage = NULL;
     g_MdoAccount.Remember = false; g_MdoAccount.Message[0] = 0; g_MdoAccount.SearchStatus = 0;

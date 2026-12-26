@@ -63,6 +63,9 @@ typedef struct MdoAccountManager {
     MdoAccountReadSlot Reads[MDO_ACCOUNT_READ_COUNT];
     xcancel* WorkCancel;
     xcancel* SessionCancel;
+    /* Invoked under Lock. Zero member means explicit logout. An expired
+     * credential keeps the owner, so consumers can suspend until sign-in. */
+    void (*BindingChanged)(uint64 Member, bool Expired);
     MdoAccountTokens Tokens;
     uint64 ExpiredMemberId;
     MdoAccountAuthorization Authorization;

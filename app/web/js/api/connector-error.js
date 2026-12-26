@@ -3,7 +3,9 @@ export function connectorJobError(state, action) {
   const job = state?.job || {}, code = job.error ?? state.error;
   const status = job.status ?? state.status ?? 0, phase = job.transport?.phase;
   let message = "无法完成设备操作，请检查登录、设备状态和服务连接";
-  if (code === "remote_account_changed") message = "账号已变化，请重新选择设备";
+  if (code === "remote_revoked") message = "设备授权已撤销，请重新选择设备";
+  else if (code === "remote_device_not_found") message = "服务端未找到此设备，请检查设备状态";
+  else if (code === "remote_account_changed") message = "账号已变化，请重新选择设备";
   else if (code === "remote_login_required" || status === 401) message = "登录状态已失效，请重新登录后连接设备";
   else if (status === 403) message = "当前账号没有执行此设备操作的权限";
   else if (status === 429) message = "设备服务请求过多，请稍后重试";

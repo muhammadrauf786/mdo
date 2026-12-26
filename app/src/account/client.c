@@ -117,7 +117,9 @@ static xvalue* MdoAccountJsonClient(cstr Origin, cstr Path, cstr Method, const x
      * refresh credential. Other 401s remain eligible for recovery. */
     bool legacy_refresh = Transport && response.Status == 401 && !Service &&
         !strcmp(Method, "POST") && !strcmp(Path, "/api/v1/token/refresh");
-    if ((!legacy_refresh && response.Status != 200 && !(Service && response.Status == 201)) || !response.Body ||
+    bool device_error = Service && Transport && (response.Status == 403 || response.Status == 404) &&
+        !strcmp(Method,"POST") && !strcmp(Path,"/api/v1/devices/ticket");
+    if ((!legacy_refresh && !device_error && response.Status != 200 && !(Service && response.Status == 201)) || !response.Body ||
         !xrtUtf8Valid((xstrview){(cstr)response.Body, response.BodySize}, NULL)) goto done;
     if (Transport) Transport->Phase = "json";
     xjsonreadconfig limits; xrtJsonReadConfigInit(&limits);
@@ -125,6 +127,23 @@ static xvalue* MdoAccountJsonClient(cstr Origin, cstr Path, cstr Method, const x
     limits.MaxValues=Service||!strncmp(Path,"/api/v1/ai/",11)?2048u:256u;limits.MaxStringBytes=8192;
     envelope = xrtJsonRead((xstrview){(cstr)response.Body, response.BodySize}, &limits);
     uint64 code = 1;
+    if (device_error) {
+        /* Never return an error body as successful data. Require both the
+         * exact requested device and the corresponding HTTP/envelope code. */
+        const xvalue* detail = xrtValueObjectGet(envelope,XRT_STR_LITERAL("data"));
+        cstr id = MdoAccountText(detail,"device_id",32u), expected = MdoAccountText(Body,"device_id",32u);
+        cstr reason = MdoAccountText(detail,"reason",32u);
+        if (reason && MdoAccountHex(id,32u) && expected && !strcmp(id,expected) &&
+            MdoAccountGetUInt(xrtValueObjectGet(envelope,XRT_STR_LITERAL("code")),&code) && code == response.Status) {
+            if (code == 403 && (!strcmp(reason,"device_revoked") || !strcmp(reason,"device_disabled")))
+                Transport->DeviceError = "remote_revoked";
+            else if (code == 403 && !strcmp(reason,"device_proof_invalid"))
+                Transport->DeviceError = "remote_device_proof_invalid";
+            else if (code == 404 && !strcmp(reason,"device_not_found"))
+                Transport->DeviceError = "remote_device_not_found";
+        }
+        goto done;
+    }
     if (legacy_refresh) {
         cstr message = MdoAccountText(envelope, "msg", 64);
         Transport->RefreshRejected = message && !strcmp(message, "refresh token invalid") &&

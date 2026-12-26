@@ -39,7 +39,7 @@ typedef struct MdoRemoteManager {
     MdoRemoteJob Pending;
     xvalue* Devices;
     xvalue* Ticket;
-    uint64 DevicesMember, TicketMember, TicketExpires, TicketGeneration;
+    uint64 BoundMember, DevicesMember, TicketMember, TicketExpires, TicketGeneration;
     uint64 Serial, Epoch, Revision;
     char JobId[33];
     char InstallProof[65];
@@ -48,7 +48,7 @@ typedef struct MdoRemoteManager {
     cstr JobState;
     cstr Stage;
     cstr Error;
-    uint16 Status, JobStatus;
+    uint16 Status, CloseCode, JobStatus;
     cstr JobError;
     MdoAccountTransport JobTransport;
     bool Stopping, Busy, Started;
@@ -136,18 +136,78 @@ static bool MdoRemoteCurrentLocked(uint64 Serial, const MdoAccountLease* Lease)
     return !g_MdoRemote.Stopping && g_MdoRemote.Serial == Serial &&
         (!Lease || !xrtCancelRequested(Lease->Cancel));
 }
-static void MdoRemoteOffLocked(cstr Stage, cstr Error)
+/* Only fixed local labels and numeric codes go to the bounded log. It has
+ * no authority over permission and is never read back as configuration. */
+static void MdoRemoteStateLocked(cstr Stage, cstr Error, uint16 Status, uint16 CloseCode, cstr Reason)
+{
+    bool changed = strcmp(g_MdoRemote.Stage,Stage) || strcmp(g_MdoRemote.Error,Error) ||
+        g_MdoRemote.Status != Status || g_MdoRemote.CloseCode != CloseCode;
+    g_MdoRemote.Stage = Stage; g_MdoRemote.Error = Error;
+    g_MdoRemote.Status = Status; g_MdoRemote.CloseCode = CloseCode;
+    if (changed || Reason) {
+        char line[320];
+        int n = snprintf(line,sizeof(line),
+            "{\"utc_ms\":%llu,\"stage\":\"%s\",\"reason\":\"%s\",\"error\":\"%s\",\"http\":%u,\"ws\":%u,\"allow_remote\":%s}\n",
+            (unsigned long long)(MdoUtcUs()/1000),Stage,Reason ? Reason : Error,Error,
+            (unsigned)Status,(unsigned)CloseCode,g_MdoRemote.Config.AllowRemote ? "true" : "false");
+        cstr path = "data/remote/connection.ndjson";
+        xfileinfo info; bool exists = false;
+        if (n > 0 && (size_t)n < sizeof(line) && MdoHomeExternalStat(path,&exists,&info) &&
+            (!exists || info.Type == XFILE_TYPE_FILE)) {
+            bool rotate = exists && info.Size > 256u*1024u-(size_t)n;
+            xfile file = MdoHomeOpenWrite(path,XFILE_CREATE | (rotate ? XFILE_TRUNCATE : XFILE_APPEND));
+            if (file) { (void)xrtWriteFull(file,line,(size_t)n,NULL); (void)xrtClose(file); }
+        }
+        xrtClearError();
+        MdoRemoteChangedLocked();
+    }
+}
+static void MdoRemoteOffLocked(cstr Stage, cstr Error, cstr Reason, uint16 Status)
 {
     xrtSecureZero(g_MdoRemote.InstallProof,sizeof(g_MdoRemote.InstallProof));
     g_MdoRemote.Config.AllowRemote = false;
     ++g_MdoRemote.Epoch;
     xrtCancelRequest(g_MdoRemote.ConnectionCancel);
-    g_MdoRemote.Stage = Stage;
-    g_MdoRemote.Error = Error;
     /* Failure never restores permission in memory. The snapshot makes a
      * failed portable config write visible instead of claiming persistence. */
-    if (g_MdoRemote.ConfigInvalid || !MdoRemoteConfigSave(&g_MdoRemote.Config)) g_MdoRemote.Error = "remote_storage_failed";
-    MdoRemoteChangedLocked();
+    if (g_MdoRemote.ConfigInvalid || !MdoRemoteConfigSave(&g_MdoRemote.Config)) Error = "remote_storage_failed";
+    MdoRemoteStateLocked(Stage,Error,Status,0u,Reason);
+}
+/* Lock order: account -> remote. Do not call account APIs here. This also
+ * covers logout during backoff, when no socket or account lease exists. */
+static void MdoRemoteBindingChanged(uint64 Member, bool Expired)
+{
+    xrtMutexLock(g_MdoRemote.Lock);
+    if (g_MdoRemote.Stopping) goto done;
+    bool switched = g_MdoRemote.BoundMember && Member != g_MdoRemote.BoundMember;
+    g_MdoRemote.BoundMember = Member;
+    if (!Member || Expired || switched) {
+        MdoRemoteTicketClearLocked();
+        xrtCancelRequest(g_MdoRemote.ServiceCancel);
+        if (g_MdoRemote.Pending.Action || (g_MdoRemote.Busy && !strcmp(g_MdoRemote.JobState,"running"))) {
+            ++g_MdoRemote.Serial; /* Never publish a late result under a new binding. */
+            memset(&g_MdoRemote.Pending,0,sizeof(g_MdoRemote.Pending));
+            g_MdoRemote.JobState = "failed";
+            g_MdoRemote.JobError = Expired ? "remote_login_required" : "remote_account_changed";
+            MdoRemoteChangedLocked();
+        }
+    }
+    if (!g_MdoRemote.Config.AllowRemote) goto done;
+    if (!Member || Member != g_MdoRemote.Config.MemberId) {
+        MdoRemoteOffLocked("disabled","remote_account_changed",Member ? "account_changed" : "logout",0u);
+    } else if (Expired) {
+        ++g_MdoRemote.Epoch;
+        xrtCancelRequest(g_MdoRemote.ConnectionCancel);
+        xrtSecureZero(g_MdoRemote.InstallProof,sizeof(g_MdoRemote.InstallProof));
+        MdoRemoteStateLocked("waiting_login","remote_login_required",0u,0u,"login_expired");
+    } else if (!strcmp(g_MdoRemote.Stage,"waiting_login")) {
+        ++g_MdoRemote.Epoch;
+        MdoRemoteStateLocked("connecting","",0u,0u,"login_restored");
+    } else if (!strcmp(g_MdoRemote.Stage,"reconnecting")) {
+        (void)xrtCondBroadcast(g_MdoRemote.Changed);
+    }
+done:
+    xrtMutexUnlock(g_MdoRemote.Lock);
 }
 #include "password_change.inc.c"
 static bool MdoRemoteStartLocked(void)
@@ -170,7 +230,7 @@ static bool MdoRemoteStartLocked(void)
 bool MdoRemoteInit(XS_ServerInfo* Server)
 {
     if (g_MdoRemote.Lock) return true;
-    if (!Server || !Server->Engine) return false;
+    if (!Server || !Server->Engine || !g_MdoAccount.Lock) return false;
     memset(&g_MdoRemote,0,sizeof(g_MdoRemote));
     g_MdoRemote.Lock = xrtMutexCreate();
     g_MdoRemote.Changed = xrtCondCreate();
@@ -188,17 +248,32 @@ bool MdoRemoteInit(XS_ServerInfo* Server)
     g_MdoRemote.JobState = "idle";
     g_MdoRemote.Error = !valid ? "remote_config_invalid" : g_MdoRemote.PasswordInvalid ? "password_storage_failed" : "";
     g_MdoRemote.Epoch = g_MdoRemote.Revision = 1u;
+    xrtMutexLock(g_MdoAccount.Lock);
+    g_MdoAccount.BindingChanged = MdoRemoteBindingChanged;
+    if (g_MdoAccount.Tokens.MemberId) MdoRemoteBindingChanged(g_MdoAccount.Tokens.MemberId,false);
+    else if (g_MdoRemote.Config.AllowRemote) {
+        xrtMutexLock(g_MdoRemote.Lock);
+        MdoRemoteStateLocked("waiting_login","remote_login_required",0u,0u,"login_unavailable");
+        xrtMutexUnlock(g_MdoRemote.Lock);
+    }
     /* Missing/off config allocates no threads, resolver, socket or files. */
+    bool ok = true;
     if (g_MdoRemote.Config.AllowRemote) {
         xrtMutexLock(g_MdoRemote.Lock);
-        bool ok = MdoRemoteStartLocked();
+        ok = MdoRemoteStartLocked();
         xrtMutexUnlock(g_MdoRemote.Lock);
-        if (!ok) { MdoRemoteUnit(); return false; }
     }
+    xrtMutexUnlock(g_MdoAccount.Lock);
+    if (!ok) { MdoRemoteUnit(); return false; }
     return true;
 }
 void MdoRemoteUnit(void)
 {
+    if (g_MdoAccount.Lock) {
+        xrtMutexLock(g_MdoAccount.Lock);
+        g_MdoAccount.BindingChanged = NULL;
+        xrtMutexUnlock(g_MdoAccount.Lock);
+    }
     MdoLanGatewayUnit();
     if (g_MdoRemote.Lock) {
         xrtMutexLock(g_MdoRemote.Lock);
@@ -250,10 +325,9 @@ bool MdoRemoteRequest(MdoRemoteAction Action, cstr Argument)
         g_MdoRemote.JobState = "queued";
         g_MdoRemote.JobError = ""; g_MdoRemote.JobStatus = 0u;
         memset(&g_MdoRemote.JobTransport,0,sizeof(g_MdoRemote.JobTransport));
-        g_MdoRemote.Error = ""; g_MdoRemote.Status = 0u;
         if (Action == MDO_REMOTE_DISABLE) {
             xrtCancelRequest(g_MdoRemote.ServiceCancel);
-            MdoRemoteOffLocked("disabled","");
+            MdoRemoteOffLocked("disabled","","user_disabled",0u);
         }
         MdoRemoteChangedLocked();
     }
@@ -292,6 +366,7 @@ xvalue* MdoRemoteSnapshot(void)
         MdoAccountSetString(value,"stage",g_MdoRemote.Stage) &&
         MdoAccountSetString(value,"error",g_MdoRemote.Error) &&
         MdoAccountSetUInt(value,"status",g_MdoRemote.Status) &&
+        MdoAccountSetUInt(value,"close_code",g_MdoRemote.CloseCode) &&
         MdoAccountSetUInt(value,"revision",g_MdoRemote.Revision) &&
         MdoAccountSetString(job,"id",g_MdoRemote.JobId) &&
         MdoAccountSetString(job,"action",MdoRemoteActionName(g_MdoRemote.JobAction)) &&
@@ -391,6 +466,10 @@ static void MdoRemoteRunJob(const MdoRemoteJob* Job, xcancel* Cancel)
         if (!ok) goto done;
         result = MdoRemoteServiceCallDetailed(path,"POST",body,&lease,&status,&transport);
         ok = status == 200u && (Job->Action < MDO_REMOTE_CONTROL || result);
+        if (!ok && Job->Action >= MDO_REMOTE_CONTROL) {
+            if (transport.DeviceError) error = transport.DeviceError;
+            if (status == 401u) (void)MdoAccountRejectAccess(&lease);
+        }
     }
 done:
     xrtMutexLock(g_MdoRemote.Lock);
@@ -405,7 +484,7 @@ done:
                 config.AllowRemote = true; g_MdoRemote.Config = config;
                 MdoRemoteIdentityClear(&g_MdoRemote.Identity); g_MdoRemote.Identity = identity;
                 ++g_MdoRemote.Epoch; xrtCancelRequest(g_MdoRemote.ConnectionCancel);
-                g_MdoRemote.Stage = "connecting";
+                MdoRemoteStateLocked("connecting","",status,0u,"user_enabled");
             } else error = "remote_storage_failed";
         } else if (ok && Job->Action == MDO_REMOTE_LIST) {
             xrtValueRelease(g_MdoRemote.Devices); g_MdoRemote.Devices = result; result = NULL;
@@ -423,17 +502,18 @@ done:
                 xrtValueRelease(g_MdoRemote.Devices);g_MdoRemote.Devices=Next;
             }
             if(g_MdoRemote.Identity.MemberId == lease.MemberId && !strcmp(Job->Argument,g_MdoRemote.Identity.Id))
-                MdoRemoteOffLocked("disabled","");
+                MdoRemoteOffLocked("disabled","",Job->Action == MDO_REMOTE_REMOVE ? "user_removed" : "user_revoked",status);
         }
         g_MdoRemote.JobState = ok ? "done" : "failed";
         g_MdoRemote.JobError = ok ? "" : error; g_MdoRemote.JobStatus = status;
         g_MdoRemote.JobTransport = transport;
-        if (!(ok && Job->Action == MDO_REMOTE_DISABLE &&
-            !strcmp(g_MdoRemote.Error,"remote_storage_failed"))) g_MdoRemote.Error = ok ? "" : error;
-        g_MdoRemote.Status = status;
+        /* Listing and controlling other devices must not replace our own
+         * connection diagnostics. Job results are always in job.*. */
+        if (!ok && Job->Action == MDO_REMOTE_ENABLE && !g_MdoRemote.Config.AllowRemote)
+            MdoRemoteStateLocked("disabled",error,status,0u,"enable_failed");
         MdoRemoteChangedLocked();
     } else if (g_MdoRemote.Serial == Job->Serial && !g_MdoRemote.Stopping) {
-        g_MdoRemote.JobState = "failed"; g_MdoRemote.Error = "remote_account_changed";
+        g_MdoRemote.JobState = "failed";
         g_MdoRemote.JobError = "remote_account_changed"; g_MdoRemote.JobStatus = 0u;
         MdoRemoteChangedLocked();
     }
@@ -459,7 +539,7 @@ static int32 MdoRemoteServiceWorker(void* Data)
         else {
             xrtMutexLock(g_MdoRemote.Lock);
             if (g_MdoRemote.Serial == job.Serial) {
-                g_MdoRemote.JobState = "failed"; g_MdoRemote.Error = "remote_resources_unavailable";
+                g_MdoRemote.JobState = "failed";
                 g_MdoRemote.JobError = "remote_resources_unavailable"; g_MdoRemote.JobStatus = 0u;
             }
             xrtMutexUnlock(g_MdoRemote.Lock);
@@ -474,6 +554,7 @@ static int32 MdoRemoteServiceWorker(void* Data)
 
 #include "password_gate.inc.c"
 typedef struct MdoRemoteConnectionContext {
+    bool Ready;
     MdoAuthGate* Gate;
     MdoRemoteSocket* Socket;
     MdoRemoteBridge* Bridge;
@@ -547,7 +628,8 @@ static bool MdoRemoteConnectionMessage(bool Binary, xbytesview Message, void* Da
     if (ok && !strcmp(type,"ready")) {
         xrtMutexLock(g_MdoRemote.Lock);
         if (g_MdoRemote.Epoch == context->Epoch && g_MdoRemote.Config.AllowRemote && !g_MdoRemote.Stopping) {
-            g_MdoRemote.Stage = "online"; g_MdoRemote.Error = ""; MdoRemoteChangedLocked();
+            context->Ready = true;
+            MdoRemoteStateLocked("online","",101u,0u,NULL);
         }
         xrtMutexUnlock(g_MdoRemote.Lock);
     } else if (ok && !strcmp(type,"peer_open")) {
@@ -587,7 +669,8 @@ static int32 MdoRemoteConnectionWorker(void* Data)
     uint64 background = 0u, next_background = 0u, next_prune = 0u;
     for (;;) {
         xrtMutexLock(g_MdoRemote.Lock);
-        while (!g_MdoRemote.Stopping && !xrtCancelRequested(g_MdoRemote.Stop) && !g_MdoRemote.Config.AllowRemote) {
+        while (!g_MdoRemote.Stopping && !xrtCancelRequested(g_MdoRemote.Stop) &&
+            (!g_MdoRemote.Config.AllowRemote || !strcmp(g_MdoRemote.Stage,"waiting_login"))) {
             xsBackgroundLeaseRelease(background); background = next_background = 0u;
             xrtCondWaitFor(g_MdoRemote.Changed,g_MdoRemote.Lock, MdoDurationMs(250000u));
             xrtMutexUnlock(g_MdoRemote.Lock);
@@ -599,6 +682,7 @@ static int32 MdoRemoteConnectionWorker(void* Data)
         uint64 epoch = g_MdoRemote.Epoch;
         MdoRemoteConfig config = g_MdoRemote.Config;
         if (gate.Epoch!=epoch) {
+            retry=0u;
             xrtSecureZero(&gate,sizeof(gate));
             gate.Epoch=epoch; gate.Member=config.MemberId; gate.Keys=g_MdoRemote.Verifier;
         }
@@ -614,12 +698,13 @@ static int32 MdoRemoteConnectionWorker(void* Data)
         MdoDirectRudp* rudp=NULL;
 #endif
         xvalue *body = NULL, *ticket = NULL; uint16 status = 0u, close_code = 0u;
+        MdoAccountTransport transport = {0};
         bool available = cancel && MdoAccountAcquireService(cancel,&lease);
-        cstr off = NULL;
-        if (!available) { if (!MdoAccountHasSession()) off = "remote_login_required"; goto closed; }
+        cstr off = NULL, failure = "remote_connection_unavailable";
+        if (!available) goto closed;
         if (lease.MemberId != config.MemberId) { off = "remote_account_changed"; goto closed; }
         if (!identity.Id[0] && !MdoRemoteIdentityLoad(config.MemberId,false,&identity)) {
-            off = "remote_identity_unavailable"; goto closed;
+            failure = "remote_identity_unavailable"; goto closed;
         }
         xrtMutexLock(g_MdoRemote.Lock);
         if (g_MdoRemote.Epoch == epoch) g_MdoRemote.Identity = identity;
@@ -633,16 +718,22 @@ static int32 MdoRemoteConnectionWorker(void* Data)
         if (advertise && !MdoAccountSetBool(body,"password_required",true)) goto closed;
         /* Reconnect asks only for a ticket. Registration/reactivation exists
          * exclusively in the explicit enable job above. */
-        ticket = MdoRemoteServiceCall("/api/v1/devices/ticket","POST",body,&lease,&status);
+        ticket = MdoRemoteServiceCallDetailed("/api/v1/devices/ticket","POST",body,&lease,&status,&transport);
         /* Older relay rejects unknown metadata before issuing a ticket.
          * Retrying without the hint never removes the local gate. */
         if (advertise && status==400u && !ticket && xrtValueObjectRemove(body,XRT_STR_LITERAL("password_required"))) {
             legacy_ticket=true;
-            ticket=MdoRemoteServiceCall("/api/v1/devices/ticket","POST",body,&lease,&status);
+            ticket=MdoRemoteServiceCallDetailed("/api/v1/devices/ticket","POST",body,&lease,&status,&transport);
         }
         MdoAccountSecretValueRelease(body); body = NULL;
-        if (status == 403u || status == 404u) { off = "remote_revoked"; goto closed; }
+        if (transport.DeviceError && status == 403u && !strcmp(transport.DeviceError,"remote_revoked")) {
+            off = "remote_revoked"; goto closed;
+        }
         if (status == 401u) { (void)MdoAccountRejectAccess(&lease); goto closed; }
+        if (!ticket || status != 200u) {
+            if (transport.DeviceError) failure = transport.DeviceError;
+            goto closed;
+        }
         /* Receipts survive transport reconnects, but never migrate between
          * account/device identities. A new binding gets a new runtime ID. */
         if (bridge && (bridge_member != lease.MemberId || strcmp(bridge_device,identity.Id))) {
@@ -674,10 +765,13 @@ static int32 MdoRemoteConnectionWorker(void* Data)
                 (void)MdoAuthLookup(&gate,NULL);
                 next_prune=MdoDeadlineAfterUs(1000000u);
             }
-            retry = 0u; xrtSleep(5u);
+            xrtSleep(5u);
         }
+        if (context.Ready) retry = 0u;
         close_code = MdoRemoteSocketCloseCode(socket);
-        if (close_code == 1008u && MdoRemoteSocketPeerClosed(socket)) off = "remote_revoked";
+        /* Policy close also covers stale sessions and transient relay
+         * failures. Drop all routes and revalidate via a fresh ticket. */
+        if (close_code == 1008u && MdoRemoteSocketPeerClosed(socket)) failure = "remote_policy_closed";
 closed:
         MdoAuthClose(&gate,NULL);
 #if defined(XS_USE_XRUDP)
@@ -688,14 +782,8 @@ closed:
         if (bridge) (void)MdoRemoteBridgePump(bridge,NULL,NULL);
         xrtMutexLock(g_MdoRemote.Lock);
         bool current = !g_MdoRemote.Stopping && g_MdoRemote.Epoch == epoch && g_MdoRemote.Config.AllowRemote;
-        /* Parent cancel belongs to disable/reconfigure/shutdown. A cancelled
-         * lease with that parent still live belongs to logout/account switch. */
-        if (current && lease.Cancel && xrtCancelRequested(lease.Cancel) && !xrtCancelRequested(cancel)) off = "remote_account_changed";
-        if (current && off) MdoRemoteOffLocked(!strcmp(off,"remote_revoked") ? "revoked" : "disabled",off);
-        else if (current) {
-            g_MdoRemote.Stage = "reconnecting"; g_MdoRemote.Error = "remote_connection_unavailable";
-            g_MdoRemote.Status = status; MdoRemoteChangedLocked();
-        }
+        if (current && off) MdoRemoteOffLocked(!strcmp(off,"remote_revoked") ? "revoked" : "disabled",off,off,status);
+        else if (current) MdoRemoteStateLocked("reconnecting",failure,status,close_code,NULL);
         g_MdoRemote.ConnectionCancel = NULL;
         if (!current || off) xrtSecureZero(&gate,sizeof(gate));
         bool keep_background = g_MdoRemote.Config.AllowRemote && !g_MdoRemote.Stopping;

@@ -77,7 +77,7 @@ ROUTE=' {"/api/v1/test-service-lease",XHTTP_METHOD_GET,"GET",ServiceProbeRoute,f
 
 def setup(site,home):
     client=site/'src/account/client.c'
-    needle='    return MdoAccountJsonClient(Origin,Path,Method,Body,Access,Cancel,Status,false);'
+    needle='    return MdoAccountJsonClient(Origin,Path,Method,Body,Access,Cancel,Status,false,Transport);'
     source=client.read_text(encoding='utf-8'); assert source.count(needle)==1
     client.write_text(source.replace(needle,
         '    if (!strcmp(Path,"/api/v1/token/refresh")) xrtSleep(1000);\n'+needle),encoding='utf-8')

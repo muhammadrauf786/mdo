@@ -10,6 +10,7 @@ typedef struct MdoAccountTransport {
     bool Retryable;
     bool SystemTrustFailed;
     bool RefreshRejected;
+    cstr DeviceError; /* Local constant, only for a verified device ticket rejection. */
     struct { int32 Kind, Code, SystemCode; bool Fetch; cstr Domain; } Causes[8];
 } MdoAccountTransport;
 

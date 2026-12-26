@@ -69,7 +69,8 @@ export function targetLiveSocket(url, protocols) {
 function schedule(error) {
   clearTimeout(retry);
   if (stopped || switching || permissionRevoked || !selected || error?.code?.startsWith?.("remote_password") ||
-      ["remote_revoked", "connector_login_required", "connector_account_changed"].includes(error?.code)) return;
+      (error?.code === "connector_login_required" && !error.waitingForLogin) ||
+      ["remote_revoked", "remote_account_changed", "connector_account_changed"].includes(error?.code)) return;
   const delay = Math.min(500 * 2 ** Math.min(attempts++, 5), 15000);
   retry = setTimeout(() => { retry = 0; void initializeTarget(); }, delay);
 }
@@ -100,7 +101,11 @@ export function initializeTarget() {
       if (details.owner !== selected.owner) throw remoteError("connector_account_changed", uiText("ui.target.theControllerAccountChangedSelectADeviceForThe", {}, "控制端账号已变化，请重新选择该账号的设备"));
       if (switching || stopped || permissionRevoked) return;
       await transport.connect(details);
-    } catch (error) { if (!permissionRevoked) { publish({ connected: false, waitingForPassword: false, error }); schedule(error); } }
+    } catch (error) {
+      if (switching || stopped || permissionRevoked) return;
+      if (error.code === "remote_revoked") return revokeTarget(selected.id, selected.owner);
+      publish({ connected: false, waitingForPassword: false, error }); schedule(error);
+    }
     finally { connecting = null; }
   })();
   return connecting;

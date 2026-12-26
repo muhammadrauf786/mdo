@@ -78,7 +78,23 @@ socket.receive({ type: "response", id: request.id, status: 204, headers: [] });
 socket.receive({ type: "end", id: request.id, bytes: 0 });
 assert.equal((await read).status, 204);
 assert.equal(calls.length, localCalls, "target business operations use the relay, not controller HTTP");
-socket.onclose({ code: 1006 });
+// An ambiguous policy close cannot discard the workspace, replay a write,
+// or bypass the ticket flow. Exercise the real reconnect timer.
+const write = remote.targetFetch("/api/v1/projects", { method: "POST" });
+const unconfirmed = assert.rejects(write, error => error.code === "remote_result_unconfirmed");
+socket.onclose({ code: 1008 });
+await unconfirmed;
+assert.equal(remote.targetState().error.code, "remote_policy_closed");
+const waitUntil = async predicate => {
+  for (let i = 0; i < 100 && !predicate(); ++i) await new Promise(resolve => setTimeout(resolve, 25));
+  assert(predicate(), "expected automatic remote recovery");
+};
+await waitUntil(() => remote.targetState().connected);
+assert.equal(calls.slice(localCalls).filter(c => c.path === "/api/v1/connector/ticket").length, 1);
+assert.notEqual(sockets.at(-1), socket);
+assert.equal(sockets.at(-1).sent.length, 0);
+assert.equal(remote.targetState().uncertain.length, 1);
+sockets.at(-1).onclose({ code: 1006 });
 const beforeDisconnected = calls.length;
 await assert.rejects(remote.targetFetch("/api/v1/projects", { method: "POST" }), error => error.code === "remote_offline");
 assert.equal(calls.length, beforeDisconnected);
@@ -95,6 +111,31 @@ const beforeRevoked=calls.length;await remote.initializeTarget();
 await assert.rejects(remote.targetFetch("/api/v1/projects"),error=>error.code==="remote_offline");
 assert.equal(calls.length,beforeRevoked,"revoked workspaces keep context without reconnecting or falling back locally");
 const normalFetch=globalThis.fetch;let deliverTicket;
+let expired = true, rejection = "", issued = 0;
+globalThis.fetch = async (path, options) => {
+  if (expired && path === "/api/v1/account")
+    return Response.json({ ok:true, data:{ state:"expired", profile:{ id:2 } } });
+  if (rejection && path === "/api/v1/connector/state")
+    return Response.json({ ok:true, data:{ job:{ id:job, state:"failed", status:403, error:rejection } } });
+  if (path === "/api/v1/connector/ticket") ++issued;
+  return normalFetch(path, options);
+};
+const recovering = await module();
+await recovering.initializeTarget();
+assert.equal(recovering.targetState().error.code, "connector_login_required");
+assert.equal(issued, 0);
+expired = false;
+await waitUntil(() => recovering.targetState().connected);
+assert.equal(issued, 1);
+rejection = "remote_service_unavailable";
+sockets.at(-1).onclose({ code:1008 });
+await waitUntil(() => recovering.targetState().error?.code === rejection);
+assert(!recovering.targetState().permissionRevoked);
+rejection = "remote_revoked";
+await waitUntil(() => recovering.targetState().permissionRevoked);
+await recovering.initializeTarget();
+assert.equal(issued, 1, "confirmed revocation stops admission");
+globalThis.fetch = normalFetch;
 globalThis.fetch=(path,options)=>path==="/api/v1/connector/ticket"?new Promise(resolve=>deliverTicket=resolve):normalFetch(path,options);
 const late=await module(),connecting=late.initializeTarget();
 for(let i=0;i<100&&!deliverTicket;i++)await new Promise(r=>setImmediate(r));

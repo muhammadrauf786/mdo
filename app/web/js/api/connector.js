@@ -148,7 +148,12 @@ export async function connectorTicket(deviceId, mode, signal, expectedOwner) {
     }
   }
   if (account.state !== "signed_in" || !Number.isSafeInteger(account.profile?.id)) {
-    const error = new Error(uiText("ui.connector.signInOnTheControllerFirst", {}, "请先登录控制端账号")); error.code = "connector_login_required"; throw error;
+    const error = new Error(uiText("ui.connector.signInOnTheControllerFirst", {}, "请先登录控制端账号"));
+    error.code = "connector_login_required";
+    // Recheck only local account state while waiting. An explicit logout
+    // stops the loop. checkOwner runs before every ticket request.
+    error.waitingForLogin = ["expired", "signing_in", "authorizing", "signed_in"].includes(account.state);
+    throw error;
   }
   checkOwner();
   const state = await connectorJob({ action: "connect", device_id: deviceId, mode }, { signal });

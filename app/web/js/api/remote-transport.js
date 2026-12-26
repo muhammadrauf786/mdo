@@ -503,8 +503,10 @@ export function createRemoteTransport({ socket = (...args) => new WebSocket(...a
             } catch (error) { disconnect(remoteError("remote_protocol", error.message)); }
           };
           active.onerror = () => { if (active === connection) disconnect(); };
+          // A policy close may also mean an expired session. Drop direct
+          // routes and outstanding requests, then obtain a new ticket.
           active.onclose = event => { if (active === connection) disconnect(event.code === 1008 ?
-            remoteError("remote_revoked", uiText("ui.remoteTransport.deviceAccessWasRevokedReturnToThisDeviceOr", {}, "设备授权已撤销，请返回本机或选择其他设备")) : undefined); };
+            remoteError("remote_policy_closed", uiText("devices.rechecking", {}, "连接已断开，正在重新验证设备授权")) : undefined); };
         } catch (error) { disconnect(error); }
       });
     },
