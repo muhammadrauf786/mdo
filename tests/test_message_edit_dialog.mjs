@@ -14,7 +14,7 @@ test("navigation during command preparation preserves the original draft when pr
   assert.equal(preserved, "/review"); assert.equal(commits, 0);
 });
 
-function setup({ queuedClose = false, prepareText = null } = {}) {
+function setup({ queuedClose = false, prepareText = null, enterToSubmit = true } = {}) {
   const dialog = new EventTarget();
   const form = new EventTarget();
   const input = new EventTarget();
@@ -42,7 +42,7 @@ function setup({ queuedClose = false, prepareText = null } = {}) {
     state.submits += 1;
     if (form.reportValidity()) form.dispatchEvent(new Event("submit", { cancelable: true }));
   };
-  const editor = createMessageEditDialog({ dialog, form, input, cancel, submit, error, prepareText });
+  const editor = createMessageEditDialog({ dialog, form, input, cancel, submit, error, prepareText, enterToSubmit });
   const key = (fields = {}, consumed = false) => {
     const event = new Event("keydown", { cancelable: true });
     for (const [name, value] of Object.entries({ key: "Enter", ...fields }))
@@ -51,7 +51,7 @@ function setup({ queuedClose = false, prepareText = null } = {}) {
     input.dispatchEvent(event);
     return event;
   };
-  return { editor, dialog, input, cancel, submit, error, view, opener, state, key,
+  return { editor, dialog, form, input, cancel, submit, error, view, opener, state, key,
     flushClose() { while (closeEvents.length) closeEvents.shift()(); } };
 }
 
@@ -86,6 +86,18 @@ test("an externally closed current dialog still cancels and restores its own ope
   assert.equal(await result, null);
   assert.equal(context.dialog.open, false);
   assert.equal(context.state.focus, "opener");
+});
+
+test("Android Enter leaves editing open until the explicit resend action", async () => {
+  const context = setup({ enterToSubmit: false });
+  const result = context.editor.open("original", [], context.opener);
+  assert.equal(context.key().defaultPrevented, false);
+  assert.equal(context.state.submits, 0);
+  assert.equal(context.dialog.open, true);
+  context.input.value = "first\nsecond";
+  context.form.requestSubmit();
+  assert.equal(await result, "first\nsecond");
+  assert.equal(context.state.submits, 1);
 });
 
 test("plain Enter saves one edit and returns focus to its message action", async () => {

@@ -159,6 +159,7 @@ bool MdoModelCatalogRecoveryStamp(const MdoModelCatalog*, cstr Model,
 bool MdoModelRecoveryStamp(cstr Model, MdoModelProtocol Protocol, uint8 Stamp[XRT_SHA256_SIZE]);
 uint64 MdoModelRouteRevision(cstr Model, MdoModelProtocol Protocol);
 cstr MdoModelRecoveryAction(cstr Kind);
+cstr MdoModelStreamReason(xllm_error_code Code, const xllm_diagnostics* Diagnostics, uint32 Used);
 const char* MdoModelErrorKind(const xllm_error*);
 const char* MdoModelErrorMessage(const xllm_error*);
 /* Local profile validation keeps a stable kind without parsing diagnostic

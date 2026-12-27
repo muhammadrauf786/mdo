@@ -638,6 +638,8 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
         }
         Entry->Info.Turn.Calls = AgentInfo.TurnCalls;
         Entry->Info.Turn.Retries = AgentInfo.TurnRetries;
+        Entry->Info.Turn.StreamRetries = AgentInfo.TurnStreamRetries;
+        Entry->Info.Turn.ArgumentCorrections = AgentInfo.TurnArgumentCorrections;
         Entry->Info.Turn.Limit = AgentInfo.TurnCallLimit;
         Entry->Info.Turn.Tokens = AgentInfo.TurnTokens;
         Entry->Info.Turn.EstimatedTokens = AgentInfo.TurnEstimatedTokens;

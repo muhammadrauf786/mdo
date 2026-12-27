@@ -22,6 +22,20 @@ test("final model errors use the UI language and preserve unknown explanations",
       const expectedTitle = locale === "zh-CN" ? "模型额度不足"
         : locale === "en-US" ? "Model allowance exhausted" : "Лимит модели исчерпан";
       assert.equal(eventsToTimeline(events).find(i => i.kind === "error").role, expectedTitle);
+      const translations = JSON.parse(readFileSync(new URL("lang/" + locale + ".json", root), "utf8"));
+      for (const reason of ["stream_disabled", "stream_exhausted", "stream_interrupted", "stream_timeout"]) {
+        const item = { ...events[1], model_error_kind: reason === "stream_timeout" ? "timeout" : "network",
+          model_failure: { reason, request_id: "req.12:ab" } };
+        const message = eventsToTimeline([events[0], item]).find(i => i.kind === "error").text;
+        assert.ok(message.startsWith(translations["model.error." + reason]), message);
+        assert.ok(message.includes("req.12:ab"), message);
+      }
+      assert.equal(modelRetryCopy({ waitKind: "waiting_stream", retryWaiting: true, attempts: 1 }).title,
+        translations["recovery.waiting.stream"]);
+      const malformed = eventsToTimeline([events[0], { ...events[1], model_error_kind: "invalid_tool_arguments" }])
+        .find(i => i.kind === "error");
+      assert.equal(malformed.text, translations["model.error.invalid_tool_arguments"]);
+      assert.equal(malformed.role, translations["model.errorTitle.toolBlocked"]);
       for (const kind of ["unsafe_tool_response", "content_filter", "partial_length", "repeated_output"]) {
         const detail = eventsToTimeline([{ ...events[1], model_error_kind: kind }])[0];
         assert.ok(detail.text && !detail.text.includes("raw provider prose"), [locale, kind]);

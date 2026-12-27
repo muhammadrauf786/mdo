@@ -69,6 +69,7 @@ bool MdoApiSettingsRoute(MdoApiContext* Context)
     const xvalue* EffectivePower;
     const xvalue* EffectiveAgent;
     const xvalue* EffectiveRecoveryRetries;
+    const xvalue* EffectiveStreamRetries;
     const xvalue* EffectiveWorkspace;
     xvalue* Data = xrtValueObject();
     xvalue* Patches = xrtValueObject();
@@ -114,6 +115,8 @@ bool MdoApiSettingsRoute(MdoApiContext* Context)
         xrtValueObjectGet(EffectiveSettings, XRT_STR_LITERAL("agent")) : NULL;
     EffectiveRecoveryRetries = EffectiveAgent != NULL ?
         xrtValueObjectGet(EffectiveAgent, XRT_STR_LITERAL("recovery_retries")) : NULL;
+    EffectiveStreamRetries = EffectiveAgent != NULL ?
+        xrtValueObjectGet(EffectiveAgent, XRT_STR_LITERAL("stream_retries")) : NULL;
     EffectiveWorkspace = EffectiveSettings != NULL ?
         xrtValueObjectGet(EffectiveSettings,
             XRT_STR_LITERAL("workspace")) : NULL;
@@ -194,6 +197,9 @@ bool MdoApiSettingsRoute(MdoApiContext* Context)
             xrtValueObjectSet(AgentValue, XRT_STR_LITERAL("recovery_retries"),
                 EffectiveRecoveryRetries) :
             MdoApiValueSetUInt(AgentValue, "recovery_retries", 10u)) &&
+        (EffectiveStreamRetries != NULL ?
+            xrtValueObjectSet(AgentValue, XRT_STR_LITERAL("stream_retries"), EffectiveStreamRetries) :
+            MdoApiValueSetUInt(AgentValue, "stream_retries", 2u)) &&
         MdoApiValueSetUInt(AgentValue, "process_preview_kib", Service.Agent.ProcessOutput.PreviewKiB) &&
         MdoApiValueSetUInt(AgentValue, "process_turn_kib", Service.Agent.ProcessOutput.TurnKiB) &&
         MdoApiValueSetUInt(AgentValue, "process_capture_mib", Service.Agent.ProcessOutput.CaptureMiB) &&

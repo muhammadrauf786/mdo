@@ -612,6 +612,8 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
          !MdoConfigOutputPolicy(pAgent,NULL) ||
          (xrtValueObjectHas(pAgent,MdoConfigKey("recovery_retries")) &&
           (!MdoConfigUnsigned(xrtValueObjectGet(pAgent,MdoConfigKey("recovery_retries")),&iValue)||iValue>100u)) ||
+         (xrtValueObjectHas(pAgent,MdoConfigKey("stream_retries")) &&
+          (!MdoConfigUnsigned(xrtValueObjectGet(pAgent,MdoConfigKey("stream_retries")),&iValue)||iValue>10u)) ||
          !MdoConfigUnsigned(xrtValueObjectGet(pAgent,
             MdoConfigKey("max_parallel_tools")), &iValue) ||
          iValue == 0u || iValue > 64u ||
@@ -1486,18 +1488,21 @@ bool MdoConfigGetPowerSettings(MdoConfigPowerSettings* pSettings)
 }
 
 #include "../../include/mdo/recovery.h"
-uint32 MdoRecoveryRetryLimit(void)
+static uint32 MdoConfigRetryLimit(cstr Key,uint32 Default,uint32 Max)
 {
-    uint64 Count=10;
-    if(!g_MdoConfig.Initialized)return 10;
+    uint64 Count=Default;
+    if(!g_MdoConfig.Initialized)return Default;
     xrtMutexLock(g_MdoConfig.Lock);
     const xvalue* Settings=xrtValueObjectGet(g_MdoConfig.Effective,MdoConfigKey("settings"));
     const xvalue* Agent=xrtValueObjectGet(Settings,MdoConfigKey("agent"));
-    const xvalue* Value=xrtValueObjectGet(Agent,MdoConfigKey("recovery_retries"));
-    if(Value&&!MdoConfigUnsigned(Value,&Count))Count=10;
+    const xvalue* Value=xrtValueObjectGet(Agent,MdoConfigKey(Key));
+    if(Value&&!MdoConfigUnsigned(Value,&Count))Count=Default;
     xrtMutexUnlock(g_MdoConfig.Lock);
-    return Count<=100u?(uint32)Count:10u;
+    return Count<=Max?(uint32)Count:Default;
 }
+
+uint32 MdoRecoveryRetryLimit(void) { return MdoConfigRetryLimit("recovery_retries",10u,100u); }
+uint32 MdoStreamRetryLimit(void) { return MdoConfigRetryLimit("stream_retries",2u,10u); }
 
 bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
 {

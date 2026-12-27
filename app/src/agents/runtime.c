@@ -1,4 +1,5 @@
 #include "../../include/mdo/time.h"
+#include "../../include/mdo/recovery.h"
 #include "../../include/mdo/service_identity.h"
 #include "../../include/mdo/agent_limits.h"
 #include "../../include/mdo/distribution.h"
@@ -235,6 +236,7 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         cstr Code=Event->sProviderCode ? Event->sProviderCode : "";
         cstr Wait="waiting_network";
         if (Event->sFinishReason && !strcmp(Event->sFinishReason,"reacquire")) Wait="waiting_account";
+        else if (Event->sFinishReason && !strcmp(Event->sFinishReason,"stream_restart")) Wait="waiting_stream";
         else if (!strcmp(Code,"minute_request_limit")) Wait="waiting_request_limit";
         else if (Event->uHttpStatus==429 || !strcmp(Code,"rate_limited") || !strcmp(Code,"upstream_rate_limited")) Wait="waiting_rate_limit";
         else if (!strcmp(Code,"invalid_response")) Wait="waiting_response";
@@ -245,6 +247,13 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         else if (!strcmp(Code,"waiting_callback")) Wait="waiting_callback";
         else if (!strcmp(Code,"waiting_resource") || !strcmp(Code,"recovering_resource")) Wait="waiting_resource";
         Recovery.sFinishReason=Wait;
+        Event=&Recovery;
+    } else if (Event->eKind==XWORK_EVENT_ERROR && Event->tDiagnostics.bModelDataDelivered) {
+        xrtMutexLock(Owner->InstanceLock);
+        uint32 Used=Owner->Turn.StreamRetries;
+        xrtMutexUnlock(Owner->InstanceLock);
+        Recovery=*Event;
+        Recovery.sFinishReason=MdoModelStreamReason(Event->eModelErrorCode,&Event->tDiagnostics,Used);
         Event=&Recovery;
     }
     if (!Event->uAgentDepth && (Event->eKind == MDO_AGENT_EVENT_MODEL_RETRY ||
@@ -2679,6 +2688,8 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     }
     Info->TurnCalls = Owner->TaskCalls;
     Info->TurnRetries = Owner->Turn.Retries;
+    Info->TurnStreamRetries = Owner->Turn.StreamRetries;
+    Info->TurnArgumentCorrections = Owner->Turn.ArgumentCorrections;
     Info->TurnTokens = Owner->Turn.Tokens;
     Info->TurnEstimatedTokens = Owner->Turn.EstimatedTokens;
     Info->AttemptUsage = Owner->Turn.Usage;

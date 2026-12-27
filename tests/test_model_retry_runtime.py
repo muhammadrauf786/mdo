@@ -69,7 +69,7 @@ void ServiceInit(XS_HostInfo* Host)
         "sse-rate","sse-opaque","sse-denied"};
     for (unsigned i=0;i<sizeof(Names)/sizeof(Names[0]);++i) {
         cstr name=Names[i];Observer O={0};
-        uint64 Started=MdoMonotonicUs(),Attempts=0,Retries=0,Tools=0;
+        uint64 Started=MdoMonotonicUs(),Attempts=0,Retries=0,Streams=0,Arguments=0,Tools=0;
         int Result=-1;
         xllmErrorInit(&Error);
         if (strstr(name,"protected") || !strcmp(name,"partial") || !strcmp(name,"local-invalid")) {
@@ -110,6 +110,7 @@ void ServiceInit(XS_HostInfo* Host)
             if(Active && MdoAgentRunStart(Active,&E))
                 Result=MdoAgentRunWait(Active,MdoDeadlineAfterUs(8000000u),&R,&E);
             Error=E.tModelError;Attempts=R.uModelCalls;Retries=R.uModelRetries;Tools=R.uToolCalls;
+            Streams=R.uStreamRetries;
             if(Result==XWORK_RESULT_OK && (!R.sFinalText||strcmp(R.sFinalText,"recovered")))
                 printf("bad_final=%s\n",name);
             MdoAgentRunInfo Progress={0}; Progress.Size=sizeof(Progress);
@@ -119,6 +120,7 @@ void ServiceInit(XS_HostInfo* Host)
                 printf("progress_mismatch=%s live:%llu/%llu final:%llu/%llu\n",name,
                     (unsigned long long)Progress.ModelCalls,(unsigned long long)Progress.AgentTurns,
                     (unsigned long long)Attempts,(unsigned long long)R.uAgentTurns);
+            Arguments=Progress.TurnArgumentCorrections;
             xllm_session* Ledger=Session->Owner->LlmSession;
             unsigned corrections=0;
             for(size_t j=0;j<xllmSessionEntryCount(Ledger);j++){
@@ -127,19 +129,20 @@ void ServiceInit(XS_HostInfo* Host)
                    (V.pMessage->eRole==XLLM_ROLE_ASSISTANT&&V.pMessage->sContent&&
                     strcmp(V.pMessage->sContent,"recovered")))printf("draft_persisted=%s\n",name);
                 if(V.pMessage&&V.pMessage->eRole==XLLM_ROLE_USER&&V.pMessage->sContent&&
-                   strstr(V.pMessage->sContent,"The previous generation had no visible answer")){
+                   (strstr(V.pMessage->sContent,"The previous generation had no visible answer") ||
+                    strstr(V.pMessage->sContent,"invalid JSON arguments"))){
                     if(!(V.uFlags&XLLM_SESSION_ENTRY_SYNTHETIC))printf("bad_correction=%s\n",name);
                     ++corrections;
                 }
             }
             if(corrections!=(!strncmp(name,"empty-",6)||!strcmp(name,"thinking-recover")||
-                              !strcmp(name,"whitespace-recover")))printf("bad_correction=%s\n",name);
+                              !strcmp(name,"whitespace-recover")||!strcmp(name,"malformed-recover")))printf("bad_correction=%s\n",name);
             xworkRunResultUnit(&R);MdoAgentRunDestroy(Active);MdoAgentSessionRelease(Session);
             xrtCancelDestroy(O.Cancel);
         }
-        printf("case=%s result=%d kind=%s attempts=%llu retries=%llu waits=%u deltas=%u restarts=%u tools=%llu ms=%llu first_delay=%u last_delay=%u\n",
+        printf("case=%s result=%d kind=%s attempts=%llu retries=%llu streams=%llu arguments=%llu waits=%u deltas=%u restarts=%u tools=%llu ms=%llu first_delay=%u last_delay=%u\n",
             name,Result,MdoModelErrorKind(&Error),(unsigned long long)Attempts,(unsigned long long)Retries,
-            O.Retries,O.Deltas,O.Restarts,(unsigned long long)Tools,
+            (unsigned long long)Streams,(unsigned long long)Arguments,O.Retries,O.Deltas,O.Restarts,(unsigned long long)Tools,
             (unsigned long long)((MdoMonotonicUs()-Started)/1000u),O.FirstDelay,O.LastDelay);
         if(!strcmp(name,"daily") && strstr(MdoModelErrorMessage(&Error),"00:00 Asia/Shanghai"))
             printf("daily_message=accurate\n");
@@ -364,7 +367,7 @@ def main():
                 'partial-recover': (0, 'unknown', 2), 'eof-protected': (-1, 'invalid_response', 1),
                 'eof-recover': (0, 'unknown', 2), 'eof-exhausted': (-1, 'invalid_response', 3),
                 'output-protected': (-1, 'output_limit', 1), 'output-recover': (0, 'unknown', 2),
-                'output-exhausted': (-1, 'output_limit', 2), 'malformed-recover': (-1, 'invalid_response', 1),
+                'output-exhausted': (-1, 'output_limit', 2), 'malformed-recover': (0, 'unknown', 2),
                 'long-recover': (0, 'unknown', 2), 'local-invalid': (-1, 'request_configuration', 0),
                 'persistent-budget': (-1, 'service_unavailable', 3),
                 'budget-expired': (-1, 'service_unavailable', 1), 'reset': (0, 'unknown', 2),
@@ -375,7 +378,8 @@ def main():
             }
             # xwork admits one fresh correction. A direct xllm lease never does.
             empty = {'empty-recover','thinking-recover','whitespace-recover','empty-reset','empty-exhausted'}
-            correction = empty | {'output-recover','output-exhausted'}
+            correction = empty | {'output-recover','output-exhausted','malformed-recover'}
+            streams = {'partial-recover','eof-recover','eof-exhausted'}
             expected.update({name:(0, 'unknown', 2) for name in empty})
             expected['empty-exhausted'] = (-1, 'empty_response', 2)
             expected['empty-cancel'] = (-2, 'unknown', 1)
@@ -391,7 +395,11 @@ def main():
                 row=rows[name]
                 assert (row["result"],row["kind"],row["attempts"])==(result,kind,count), (name,row)
                 assert Model.calls[name]==count and row["tools"]==0, (name,row,Model.calls)
-                if name == 'empty-cancel':
+                assert row["streams"] == (count-1 if name in streams else 0), (name,row)
+                assert row["arguments"] == int(name == 'malformed-recover'), (name,row)
+                if name in streams or name == 'malformed-recover':
+                    assert row["retries"] == 0, (name,row)
+                elif name == 'empty-cancel':
                     assert row["restarts"] == 1 and row["waits"] == 0 and row["retries"] == 1, row
                 else:
                     assert row["retries"]==max(0,count-1), (name,row)
@@ -399,7 +407,7 @@ def main():
                     continue
                 ids=Model.ids[name]
                 assert all(value and len(value)==32 for value in ids),name
-                assert len(set(ids))==(2 if name in correction else 1),name
+                assert len(set(ids))==(count if name in correction | streams else 1),name
                 first,*later=Model.requests[name]
                 for call in later:
                     if name in correction:
@@ -410,6 +418,9 @@ def main():
                                                             'Continue with a visible answer or one complete tool call.'),after[-1]
                             assert 'Thinking without an answer' not in json.dumps(call)
                             assert row['restarts'] == 1 and row['waits'] == 0, row
+                        elif name == 'malformed-recover':
+                            assert 'invalid JSON arguments' in after[-1]['content']
+                            assert 'unfinished' not in after[-1]['content'] and row['restarts'] == 1
                         else:
                             assert 'No tool ran' in after[-1]['content'],name
                         assert {**call,"messages":before}==first,name

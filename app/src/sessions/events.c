@@ -241,9 +241,71 @@ static void MdoEventsCompactionPhase(MdoSessionEventBridge* Bridge,
     }
 }
 
-static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
+/* Do not persist provider prose, replay keys, partial tool data or headers
+ * other than a bounded receipt. Only public transport labels are accepted. */
+static bool MdoEventsLabel(char* Out, size_t Capacity, xstrview Text)
+{
+    if (Text.Size>=Capacity) return false;
+    for (size_t I=0; I<Text.Size; ++I) {
+        char C=Text.Data[I];
+        if (!C || !strchr("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_.:",C)) return false;
+    }
+    if (Text.Size) memcpy(Out,Text.Data,Text.Size);
+    Out[Text.Size]=0;
+    return true;
+}
+
+static void MdoEventsFailure(const xwork_event* Event, MdoModelFailureInfo* F)
+{
+    const xllm_diagnostics* D=&Event->tDiagnostics;
+    /* Storage, callback and tool waits also have attempt counters. */
+    if (!D->uStartedMs && !D->bResponseStarted && !D->iTransportStatus && !D->bModelDataDelivered) return;
+    F->Present=true;
+    F->Delivered=D->bModelDataDelivered;
+    F->TransportStatus=D->iTransportStatus;
+    F->SystemError=D->iSystemError;
+    F->DurationMs=D->uTotalDurationMs;
+    F->TimeoutMs=D->uEffectiveTimeoutMs;
+    F->ResponseStatus=D->uResponseStatus;
+    F->LastProgressMs=D->uLastProgressMs;
+    strcpy(F->Progress,D->uLastProgressKind==XLLM_PROGRESS_TOOL ? "tool" :
+        D->uLastProgressKind==XLLM_PROGRESS_REASONING ? "reasoning" :
+        D->uLastProgressKind==XLLM_PROGRESS_TEXT ? "text" : "none");
+    MdoEventsLabel(F->Phase,sizeof(F->Phase),xrtStrView(D->sTransportPhase));
+    MdoEventsLabel(F->TransportError,sizeof(F->TransportError),xrtStrView(D->sTransportError));
+    if (Event->sProviderRequestId)
+        MdoEventsLabel(F->RequestId,sizeof(F->RequestId),xrtStrView(Event->sProviderRequestId));
+    if (Event->sFinishReason && (Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY ||
+        !strncmp(Event->sFinishReason,"stream_",7)))
+        MdoEventsLabel(F->Reason,sizeof(F->Reason),xrtStrView(Event->sFinishReason));
+}
+
+bool MdoSessionWriteModelFailure(xvalue* Object, const MdoModelFailureInfo* F)
+{
+    if (!F->Present) return true;
+    xvalue* V=xrtValueObject();
+    if (!V || !MdoEventsObjectString(V,"request_id",F->RequestId,strlen(F->RequestId)) ||
+        !MdoEventsObjectString(V,"transport_phase",F->Phase,strlen(F->Phase)) ||
+        !MdoEventsObjectString(V,"transport_error",F->TransportError,strlen(F->TransportError)) ||
+        !MdoEventsObjectTake(V,"transport_status",xrtValueInt(F->TransportStatus)) ||
+        !MdoEventsObjectTake(V,"system_error",xrtValueInt(F->SystemError)) ||
+        !MdoEventsObjectTake(V,"response_status",xrtValueUInt(F->ResponseStatus)) ||
+        !MdoEventsObjectTake(V,"delivered",xrtValueBool(F->Delivered)) ||
+        !MdoEventsObjectTake(V,"duration_ms",xrtValueUInt(F->DurationMs)) ||
+        !MdoEventsObjectTake(V,"timeout_ms",xrtValueUInt(F->TimeoutMs)) ||
+        !MdoEventsObjectTake(V,"last_progress_ms",xrtValueUInt(F->LastProgressMs)) ||
+        !MdoEventsObjectString(V,"progress",F->Progress,strlen(F->Progress)) ||
+        !MdoEventsObjectString(V,"reason",F->Reason,strlen(F->Reason))) {
+        xrtValueRelease(V);
+        return false;
+    }
+    return MdoEventsObjectTake(Object,"model_failure",V);
+}
+
+static char* MdoEventsRecordWithHistory(const MdoSessionEventBridge* Bridge,
     uint64 EventId, const xwork_event* Event, const char* ModelId,
-    uint64 ContextWindowTokens, const MdoSessionEventSource* Source, size_t* Size)
+    uint64 ContextWindowTokens, const MdoSessionEventSource* Source, size_t* Size,
+    const MdoSessionEventInfo* History)
 {
     xvalue* Object = xrtValueObject();
     xstrview Text;
@@ -422,6 +484,7 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
     if (Event->eKind == XWORK_EVENT_ERROR) {
         xllm_error Error = {0};
         Error.eCode = Event->eModelErrorCode;
+        Error.tDiagnostics = Event->tDiagnostics;
         Error.iHttpStatus = (int32)Event->uHttpStatus;
         if (Event->sProviderCode)
             snprintf(Error.sProviderCode, sizeof(Error.sProviderCode), "%s",
@@ -436,6 +499,7 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
             Bridge->MainCompacting && Event->uAgentDepth == 0u &&
             Bridge->MainCompactionRunId == Event->uRunId ?
                 "context_compaction" : "";
+        if (History) Kind=History->ModelErrorKind;
         if (!MdoEventsObjectString(Object, "model_error_kind", Kind, strlen(Kind)) ||
             !MdoEventsObjectTake(Object, "model_http_status", xrtValueUInt(Event->uHttpStatus)) ||
             !MdoEventsObjectTake(Object, "model_attempts", xrtValueUInt(Event->tDiagnostics.uAttemptCount)))
@@ -458,6 +522,11 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
             !MdoEventsObjectTake(Object, "model_request_bytes", xrtValueUInt(Event->tDiagnostics.uRequestBytes)))
             goto done;
     }
+    if (Event->eKind==XWORK_EVENT_ERROR || Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY) {
+        MdoModelFailureInfo Failure={0};
+        if (!History) MdoEventsFailure(Event,&Failure);
+        if (!MdoSessionWriteModelFailure(Object,History ? &History->ModelFailure : &Failure)) goto done;
+    }
     Json = xrtJsonStringify(Object, false, Size);
     if ( Json != NULL && *Size > (Receipt ? MDO_SESSION_EVENT_RECORD_LIMIT : MDO_SESSION_EVENT_NORMAL_BYTES) ) {
         xrtFree(Json);
@@ -466,6 +535,13 @@ static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
 done:
     xrtValueRelease(Object);
     return Json;
+}
+
+static char* MdoEventsRecord(const MdoSessionEventBridge* Bridge,
+    uint64 EventId, const xwork_event* Event, const char* ModelId,
+    uint64 ContextWindowTokens, const MdoSessionEventSource* Source, size_t* Size)
+{
+    return MdoEventsRecordWithHistory(Bridge,EventId,Event,ModelId,ContextWindowTokens,Source,Size,NULL);
 }
 
 static bool MdoEventsAppendBytes(const char* Path, const char* Json,
@@ -596,6 +672,32 @@ static bool MdoEventsValueString(const xvalue* Object, const char* Key,
         xrtValueGetString(Value, Result);
 }
 
+static bool MdoEventsReadFailure(const xvalue* V, MdoModelFailureInfo* F)
+{
+    xstrview S;
+    int64 Status, System;
+    uint64 Http;
+    if (xrtValueType(V)!=XVALUE_OBJECT || xrtValueCount(V)!=12u ||
+        !MdoEventsValueString(V,"request_id",&S) || !MdoEventsLabel(F->RequestId,sizeof(F->RequestId),S) ||
+        !MdoEventsValueString(V,"transport_phase",&S) || !MdoEventsLabel(F->Phase,sizeof(F->Phase),S) ||
+        !MdoEventsValueString(V,"transport_error",&S) || !MdoEventsLabel(F->TransportError,sizeof(F->TransportError),S) ||
+        !MdoEventsValueString(V,"progress",&S) || !MdoEventsLabel(F->Progress,sizeof(F->Progress),S) ||
+        (strcmp(F->Progress,"none") && strcmp(F->Progress,"text") && strcmp(F->Progress,"reasoning") && strcmp(F->Progress,"tool")) ||
+        !MdoEventsValueString(V,"reason",&S) || !MdoEventsLabel(F->Reason,sizeof(F->Reason),S) ||
+        !MdoEventsValueInt(V,"transport_status",&Status) || Status<INT32_MIN || Status>INT32_MAX ||
+        !MdoEventsValueInt(V,"system_error",&System) || System<INT32_MIN || System>INT32_MAX ||
+        !MdoEventsValueUInt(V,"response_status",&Http) || Http>599u ||
+        !MdoEventsValueBool(V,"delivered",&F->Delivered) ||
+        !MdoEventsValueUInt(V,"duration_ms",&F->DurationMs) ||
+        !MdoEventsValueUInt(V,"timeout_ms",&F->TimeoutMs) ||
+        !MdoEventsValueUInt(V,"last_progress_ms",&F->LastProgressMs) || F->LastProgressMs>UINT32_MAX) return false;
+    F->TransportStatus=(int32)Status;
+    F->SystemError=(int32)System;
+    F->ResponseStatus=(uint32)Http;
+    F->Present=true;
+    return true;
+}
+
 static char* MdoEventsCopy(xstrview Text, size_t Limit)
 {
     char* Copy;
@@ -665,6 +767,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
     if (Root && xrtValueObjectGet(Root, xrtStrView("goal_host_run_id"))) --FieldCount;
     const xvalue* RequestBytes = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_request_bytes"));
     if (RequestBytes) --FieldCount;
+    const xvalue* Failure=xrtValueObjectGet(Root,XRT_STR_LITERAL("model_failure"));
+    if (Failure) --FieldCount;
     const xvalue* UsageDetails = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_usage"));
     if (UsageDetails) --FieldCount;
     if ( Root == NULL || xrtValueType(Root) != XVALUE_OBJECT ||
@@ -815,6 +919,8 @@ static bool MdoEventsParse(const char* ProjectId, const char* SessionId,
         Result->Info.HasModelUsage = true;
     }
     const xvalue* Timing = xrtValueObjectGet(Root, XRT_STR_LITERAL("model_timing"));
+    if (Failure && ((Kind!=(uint64)XWORK_EVENT_ERROR && Kind!=(uint64)MDO_AGENT_EVENT_MODEL_RETRY) ||
+        !MdoEventsReadFailure(Failure,&Result->Info.ModelFailure))) goto done;
     if (Timing && (Kind != (uint64)XWORK_EVENT_MODEL_DONE || xrtValueCount(Timing) != 3u ||
         !MdoEventsValueUInt(Timing,"first_byte_ms",&Result->Info.ModelFirstByteMs) ||
         !MdoEventsValueUInt(Timing,"first_token_ms",&Result->Info.ModelFirstTokenMs) ||
@@ -1264,8 +1370,8 @@ bool MdoSessionEventBridgeClonePrefix(MdoSessionEventBridge* Bridge,
             Event.tDiagnostics.uRequestBytes = Entry.Info.ModelRequestBytes;
         }
         Bridge->Estimate = Entry.Info.InputEstimate;
-        Json = MdoEventsRecord(Bridge, Bridge->NextEventId, &Event,
-            Entry.Info.ModelId, Entry.Info.ContextWindowTokens, &Entry.Info.Source, &JsonSize);
+        Json = MdoEventsRecordWithHistory(Bridge, Bridge->NextEventId, &Event,
+            Entry.Info.ModelId, Entry.Info.ContextWindowTokens, &Entry.Info.Source, &JsonSize,&Entry.Info);
         memset(&Bridge->Estimate,0,sizeof(Bridge->Estimate));
         MdoEventsOwnedUnit(&Entry);
         if ( Json == NULL ) {

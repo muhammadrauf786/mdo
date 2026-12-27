@@ -175,6 +175,16 @@ typedef struct MdoSessionQuery {
     ((xwork_event_kind)(XWORK_EVENT_RECOVERY_RESOLVED + 1))
 
 /* Borrowed string views returned by an owned event snapshot. */
+typedef struct MdoModelFailureInfo {
+    bool Present, Delivered;
+    char RequestId[160], Phase[32], TransportError[32], Progress[16], Reason[32];
+    int32 TransportStatus, SystemError;
+    uint32 ResponseStatus;
+    uint64 DurationMs, TimeoutMs, LastProgressMs;
+} MdoModelFailureInfo;
+
+bool MdoSessionWriteModelFailure(xvalue* Object, const MdoModelFailureInfo* Failure);
+
 typedef struct MdoSessionEventInfo {
     uint32 Size;
     uint32 SchemaVersion;
@@ -224,6 +234,7 @@ typedef struct MdoSessionEventInfo {
     /* Model-facing failure, including context summarization. Empty for
      * unrelated Agent errors and older records. */
     char ModelErrorKind[48];
+    MdoModelFailureInfo ModelFailure;
     uint32 ModelHttpStatus;
     char ModelRequestId[129];
     char ModelFinishReason[129];

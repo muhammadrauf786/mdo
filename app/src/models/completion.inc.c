@@ -63,6 +63,9 @@ const char* MdoModelErrorKind(const xllm_error* Error)
     if (Error->eCode == XLLM_ERROR_CANCELLED) return "cancelled";
     if (Error->eCode == XLLM_ERROR_TIMEOUT) return "timeout";
     if (Error->eCode == XLLM_ERROR_OUTPUT_LIMIT) return "output_limit";
+    if (Error->eCode == XLLM_ERROR_TOOL_ARGUMENTS ||
+        (Error->eCode == XLLM_ERROR_HOOK && MdoModelsCode(Error, "argument_correction_limit")))
+        return "invalid_tool_arguments";
     if (MdoModelsCode(Error, "repeated_output")) return "repeated_output";
     if (MdoModelsCode(Error, "empty_response")) return "empty_response";
     if (MdoModelsCode(Error, "content_filter")) return "content_filter";
@@ -191,6 +194,8 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
         "The model connection was interrupted. Your conversation is saved. Check the request status before continuing.";
     if (!strcmp(Kind, "service_unavailable")) return
         "The model service is temporarily unavailable and automatic recovery did not succeed. Your conversation is saved; try again later.";
+    if (!strcmp(Kind, "invalid_tool_arguments")) return
+        "The model returned invalid tool arguments. No tools in that batch ran. Continue or switch models.";
     if (!strcmp(Kind, "invalid_response")) return
         "The model service returned an incomplete or invalid response. Your conversation is saved; you can continue or choose another model.";
     if (!strcmp(Kind, "unsafe_tool_response")) return
@@ -217,6 +222,15 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
 
 /* Shared classification for transport, run cleanup and the recovery UI.
  * The caller still has to prove delivery, identity and side-effect safety. */
+cstr MdoModelStreamReason(xllm_error_code Code, const xllm_diagnostics* Diagnostics, uint32 Used)
+{
+    if (!Diagnostics->bModelDataDelivered) return NULL;
+    if (Code==XLLM_ERROR_TIMEOUT) return "stream_timeout";
+    if (Code!=XLLM_ERROR_NETWORK && Code!=XLLM_ERROR_INCOMPLETE_RESPONSE) return NULL;
+    uint32 Limit=MdoStreamRetryLimit();
+    return !Limit ? "stream_disabled" : Used>=Limit ? "stream_exhausted" : "stream_interrupted";
+}
+
 cstr MdoModelRecoveryAction(cstr Kind)
 {
     if (!strcmp(Kind, "mdo_retry_storage")) return "check_storage";
@@ -233,7 +247,7 @@ cstr MdoModelRecoveryAction(cstr Kind)
         !strncmp(Kind, "profile_login_", 14)) return "check_account";
     if (!strcmp(Kind, "context_limit") || !strcmp(Kind, "request_too_large") ||
         !strcmp(Kind, "unsupported_media_type")) return "repair_context";
-    if (!strcmp(Kind, "network") || !strcmp(Kind, "timeout") ||
+    if (!strcmp(Kind, "invalid_tool_arguments") || !strcmp(Kind, "network") || !strcmp(Kind, "timeout") ||
         !strcmp(Kind, "service_unavailable") || !strcmp(Kind, "service_configuration") ||
         !strcmp(Kind, "minute_request_limit") || MdoModelsRateLimited(Kind)) return "retry_model";
     return "check_model";

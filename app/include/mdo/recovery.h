@@ -5,6 +5,7 @@
 /* Recovery policy is read at operation boundaries. Waiting never resets the
  * failure streak; only successful completion of the failed step does. */
 uint32 MdoRecoveryRetryLimit(void);
+uint32 MdoStreamRetryLimit(void);
 
 /* A tool failure is a result for the next model turn, not a failed attempt
  * to reach the provider. Do not inherit the transport retry setting. */

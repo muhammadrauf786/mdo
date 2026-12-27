@@ -62,6 +62,7 @@ export function settingsPatch(form) {
         model_request_timeout_seconds: number(form, "model_request_timeout_seconds"),
       } : {}),
       recovery_retries: form.elements.recovery_retries ? number(form, "recovery_retries") : 10,
+      stream_retries: form.elements.stream_retries ? number(form, "stream_retries") : 2,
       ...Object.fromEntries(Object.keys(outputDefaults).filter(name => form.elements[name])
         .map(name => [name, typeof outputDefaults[name] === "boolean"
           ? form.elements[name].checked : number(form, name)])),
@@ -300,6 +301,7 @@ export function createSettingsView({ form, store, navigation, onApplied }) {
     if (form.elements.model_request_timeout_seconds)
       form.elements.model_request_timeout_seconds.value = settings.agent.model_request_timeout_seconds ?? 600;
     if (form.elements.recovery_retries) form.elements.recovery_retries.value = settings.agent.recovery_retries ?? 10;
+    if (form.elements.stream_retries) form.elements.stream_retries.value = settings.agent.stream_retries ?? 2;
     form.elements.max_parallel_subagents.value = settings.agent.max_parallel_subagents;
     form.elements.web_search.checked = settings.agent.web_search;
     form.elements.memory.checked = settings.agent.memory;

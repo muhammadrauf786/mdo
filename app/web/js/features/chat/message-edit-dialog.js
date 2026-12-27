@@ -4,7 +4,7 @@ import { createCompositionTracker } from "../../utils/composition.js";
 
 export function createMessageEditDialog({ dialog, form, input, cancel, submit, error,
   getText = () => input.value, restoreText = value => { input.value = value; },
-  onKeyDown = () => false, prepareText = null }) {
+  onKeyDown = () => false, prepareText = null, enterToSubmit = true }) {
   let pending = null;
   let hasAttachments = false;
   let opener = null;
@@ -97,6 +97,7 @@ export function createMessageEditDialog({ dialog, form, input, cancel, submit, e
   });
   input.addEventListener("input", () => { input.setCustomValidity(""); if (pending && !committing) onDraft?.(getText()); });
   input.addEventListener("keydown", (event) => {
+    if (!enterToSubmit && event.key === "Enter") return;
     if (pending && onKeyDown(event)) return;
     if (pending && host && event.key === "Escape" && !committing && !isImeKey(event, composition.isComposing(input))) {
       event.preventDefault(); event.stopPropagation(); finish(null); return;

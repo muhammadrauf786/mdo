@@ -4,6 +4,7 @@ import { modelErrorMessage } from "../../utils/model-errors.js";
 
 const waitTitles = {
   waiting_network: "network", waiting_resource: "resource", recovering_resource: "resource",
+  waiting_stream: "stream",
   waiting_account: "account", waiting_allowance: "allowance", waiting_rate_limit: "rateLimit",
   waiting_quota_reset: "quotaReset", waiting_request_limit: "requestLimit",
   waiting_model: "model", waiting_response: "response", waiting_forbidden: "forbidden", waiting_storage: "storage", waiting_context: "context",
@@ -38,7 +39,7 @@ export function modelRetryCopy(item, now = Date.now()) {
   const attempts = Math.max(0, Number(item.attempts) || 0);
   // Timed reconnects already describe the next step. Terminal error copy
   // would incorrectly tell the user to manually continue a running task.
-  const automatic = waitKind === "waiting_network" || waitKind === "waiting_response" ||
+  const automatic = waitKind === "waiting_network" || waitKind === "waiting_response" || waitKind === "waiting_stream" ||
     waitKind === "waiting_compaction" || waitKind === "waiting_verification" ||
     (waitKind === "waiting_rate_limit" && item.errorKind === "rate_limited");
   const reason = item.retryWaiting && !automatic && waitKind !== "waiting_forbidden" &&

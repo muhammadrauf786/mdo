@@ -35,6 +35,8 @@ typedef struct MdoTurnRecovery {
     char Reason[64];
     uint32 Calls;
     uint32 Retries; /* reserved model retries and corrected generations */
+    uint32 StreamRetries; /* replacements shared by this turn and its children */
+    uint32 ArgumentCorrections; /* at most one rejected batch per logical turn */
     uint32 Limit;
     uint64 Tokens, EstimatedTokens;
     MdoAttemptUsage Usage;

@@ -444,7 +444,7 @@
                   <button class="secondary-button" id="reset-sidebar-layout" type="button" data-i18n="sidebar.reset">恢复默认布局…</button>
                 </div>
                 <div class="setting-row">
-                  <div><label for="setting-submit-mode" data-i18n="settings.submitMode">运行中输入</label><p data-i18n="settings.submitModeDescription">排队模式：Enter 排队，Ctrl/⌘+Enter 中断并优先发送；引导模式：两者对调。</p></div>
+                  <div><label for="setting-submit-mode" data-i18n="settings.submitMode">运行中输入</label><p id="submit-mode-description" data-i18n="settings.submitModeDescription">排队模式：Enter 排队，Ctrl/⌘+Enter 中断并优先发送；引导模式：两者对调。</p></div>
                   <select id="setting-submit-mode" name="submit_mode"><option value="queue" data-i18n="settings.submitQueue">排队</option><option value="guide" data-i18n="settings.submitGuide">引导</option></select>
                 </div>
                 <label class="setting-switch"><span><strong data-i18n="settings.completionSound">完成提示音</strong><small data-i18n="settings.completionSoundDescription">其他会话的运行结束时播放短提示音。</small></span><input name="completion_sound" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
@@ -525,8 +525,12 @@
                   <input id="setting-model-request-timeout" name="model_request_timeout_seconds" type="number" min="1" max="4294967" step="1" required aria-describedby="setting-model-request-timeout-description">
                 </div>
                 <div class="setting-row">
-                  <div><label for="setting-recovery-retries" data-i18n="settings.recoveryRetries">自动恢复重试次数</label><p data-i18n="settings.recoveryRetriesDescription">默认 10 次，范围 0–100。设为 0 时跳过自动重试。墨斗在线模型在收到回复前断线，仍会等待重连并核对原请求。停止和任务期限始终生效。</p></div>
+                  <div><label for="setting-recovery-retries" data-i18n="settings.recoveryRetries">自动恢复重试次数</label><p data-i18n="settings.recoveryRetriesDescription">默认 10 次，范围 0–100。设为 0 可关闭普通重试。墨斗在线模型在收到回复前断线，仍会重连并核对原请求。</p></div>
                   <input id="setting-recovery-retries" name="recovery_retries" type="number" min="0" max="100" step="1" required>
+                </div>
+                <div class="setting-row">
+                  <div><label for="setting-stream-retries" data-i18n="settings.streamRetries">断流后重新生成次数</label><p data-i18n="settings.streamRetriesDescription">每轮默认 2 次，范围 0–10。仅重新生成中断的未完成回复，可能额外计费。设为 0 可关闭，独立于普通重试。</p></div>
+                  <input id="setting-stream-retries" name="stream_retries" type="number" min="0" max="10" step="1" required>
                 </div>
                 <label class="setting-switch"><span><strong data-i18n="settings.webSearchEnabled">允许联机搜索</strong><small data-i18n="settings.webSearchEnabledDescription">Agent 按权限策略调用「网络搜索」所选的服务。</small></span><input name="web_search" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <label class="setting-switch" id="settings-browser-use" hidden>

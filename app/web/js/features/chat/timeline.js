@@ -535,7 +535,7 @@ export function eventsToTimeline(events, historyLost = false,
         const answer = settleStreams(scope, runKey, epoch, "failed");
         if (answer) answer.state = "failed";
         const text = modelErrorMessage(event.model_error_kind,
-          event.text || t("timeline.agentFailed", {}, "Agent 运行失败"));
+          event.text || t("timeline.agentFailed", {}, "Agent 运行失败"), event.model_failure);
         const role = modelErrorTitle(event.model_error_kind,
           t("timeline.runError", {}, "运行错误"));
         const errorKey = `${runKey}:${epoch}`;

@@ -94,7 +94,7 @@ class AgentContractTests(unittest.TestCase):
         lock = json.loads((ROOT / "deps.lock").read_text(encoding="utf-8"))
         libraries = lock["libraries"]
         self.assertEqual({record["version"] for record in libraries.values()}, {"4.0.0"})
-        self.assertEqual(libraries["xwork"]["abi_version"], 24)
+        self.assertEqual(libraries["xwork"]["abi_version"], 25)
         self.assertEqual(libraries["xwork"]["event_schema_version"], 4)
         self.assertEqual(libraries["xllm-session"]["abi_version"], 7)
         self.assertEqual(libraries["xllm-session"]["persistence_schema_version"], 7)

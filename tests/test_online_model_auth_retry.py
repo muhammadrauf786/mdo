@@ -76,7 +76,9 @@ void ServiceInit(XS_HostInfo* Host) {
     MdoModelClientOptions Options;MdoModelClientOptionsInit(&Options);
     Options.ModelId="mdo-online.ornith-1.5-35b";
     Options.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;Options.MaxOutputTokens=64u;
-#ifdef MDO_RECONNECT_FIXTURE
+#ifdef MDO_STREAM_FIXTURE
+    const char* Names[]={MDO_STREAM_FIXTURE};
+#elif defined(MDO_RECONNECT_FIXTURE)
     const char* Names[]={"upload","tool","accepted","race","legacy","drain","unknown","hook-stop","deadline"};
 #else
     const char* Names[]={"renew","expired-again","backoff-expiry","business","budget",

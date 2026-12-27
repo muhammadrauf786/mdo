@@ -10,7 +10,7 @@
 
 typedef struct RecoveryProbe {
     unsigned waits, reconnects, restarts;
-    bool cancelWait;
+    bool cancelWait, cancelCorrection;
     uint64 until;
     bool early;
     xcancel *cancel;
@@ -19,8 +19,13 @@ typedef struct RecoveryProbe {
 static bool FixtureObserve(void *data, const xwork_event *event)
 {
     RecoveryProbe *probe=data;
-    if (event->eKind==XWORK_EVENT_MODEL_START && event->sText && !strcmp(event->sText,"stream_restart"))
+    if (event->eKind==XWORK_EVENT_MODEL_START && event->sText && !strcmp(event->sText,"stream_restart")) {
         ++probe->restarts;
+        if (probe->cancelCorrection) {
+            xrtCancelRequest(probe->cancel);
+            return false;
+        }
+    }
     if (event->eKind!=MDO_AGENT_EVENT_MODEL_RETRY) return true;
     uint32 delay=event->tDiagnostics.uRetryAfterMs;
     if (delay) {
@@ -48,7 +53,7 @@ static bool FixtureAttempt(cstr name,cstr model,uint64 deadline,bool cancelWait,
     options.ReasoningEffort="none";
     MdoAgentSession *session=MdoAgentSessionCreateWithRuntime(MdoBootstrapRuntime(),&options,&error);
     if (!session) {printf("fixture_session_error=%s\n",error.sMessage);return false;}
-    RecoveryProbe probe={.cancelWait=cancelWait,.cancel=xrtCancelCreate()};
+    RecoveryProbe probe={.cancelWait=cancelWait,.cancelCorrection=!strcmp(name,"invalid-cancel"),.cancel=xrtCancelCreate()};
     MdoAgentRunOptions opts;
     MdoAgentRunOptionsInit(&opts);
     opts.Prompt=name;
@@ -64,6 +69,7 @@ static bool FixtureAttempt(cstr name,cstr model,uint64 deadline,bool cancelWait,
     bool ok=status==expected && (!kind||!strcmp(actual,kind)) && !result.uToolCalls &&
         result.uModelCalls==calls && probe.waits==waits && probe.reconnects==waits-(cancelWait?1u:0u) &&
         result.uModelRetries==probe.reconnects+corrections && !probe.early &&
+        (strncmp(name,"invalid-",8) || probe.restarts==1u) &&
         (!xllmSessionPendingToolCallCount(session->Owner->LlmSession)) &&
         (status!=XWORK_RESULT_OK || (result.sFinalText && !strcmp(result.sFinalText,"fixture ok")));
     printf("case=%s ok=%d status=%d kind=%s calls=%llu waits=%u reconnects=%u retries=%llu early=%u\n",

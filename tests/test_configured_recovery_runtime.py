@@ -23,7 +23,7 @@ void ServiceInit(XS_HostInfo* Host)
     ok=ok && MdoConfigImport(MDO_CONFIG_SETTINGS,xrtStrView(settings));
     bool cancel=!strcmp(name,"backoff-cancel");
     if (ok) ok=FixtureAttempt(name,"fixture-model",MdoDeadlineAfterUs(6000000),cancel,
-        status,kind,count,cancel?1:count-1,0);
+        status,kind,count,cancel?1:!strncmp(name,"invalid-",8)?0:count-1,0);
     if (!strcmp(name,"credential-401") || !strcmp(name,"route-403")) {
         /* Explicit correction takes effect in the next session. An unrelated
          * settings change must not alter this route or initiate a new call. */
@@ -111,9 +111,9 @@ def main():
                 ('retained-503',503,0,'service_unavailable',1),
                 ('retained-429',429,2,'unknown',3),
                 ('retained-503',503,2,'unknown',3),
-                ('invalid-zero',200,0,'invalid_response',1),
-                ('invalid-exhausted',200,2,'invalid_response',1),
-                ('invalid-cancel',200,0,'invalid_response',1),
+                ('invalid-zero',200,0,'unknown',2),
+                ('invalid-exhausted',200,2,'invalid_tool_arguments',2),
+                ('invalid-cancel',200,0,'unknown',1),
                 ('backoff-cancel',503,2,'unknown',1),
                 ('empty-zero',200,0,'empty_response',1),
                 ('broken-json',200,0,'invalid_response',1),
@@ -126,7 +126,7 @@ def main():
                     'MDO_FIXED_FIXTURE_CONFIG':json.dumps({'schema_version':1,'patch':catalog}),
                     'MDO_RECOVERY_FIXTURE_SETTINGS':json.dumps(settings),
                     'MDO_RECOVERY_FIXTURE_CASE':case,'EXPECTED_CALLS':str(count),'EXPECTED_KIND':kind,
-                    'EXPECTED_STATUS':str(-2 if case=='backoff-cancel' else 0 if count==3 else -1),
+                    'EXPECTED_STATUS':str(-2 if case.endswith('-cancel') else 0 if count==3 or case=='invalid-zero' else -1),
                 },timeout_seconds=15)
                 assert 'configured_recovery_passed=1' in output,(case,output[-1500:])
                 changes=[True,True] if case in ('credential-401','route-403') else []

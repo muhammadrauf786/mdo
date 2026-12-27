@@ -37,7 +37,7 @@ export function composerContinuation({ run, released, data, turn, goal, queue, s
 
 // An empty editor does not trigger Stop or Continue through form submission.
 export function renderComposerAction(button, { running, hasDraft, sendDisabled,
-  stopDisabled, stopBusy, queue, resume, resumeDisabled, resumeBusy,
+  stopDisabled, stopBusy, queue, queueOnly, resume, resumeDisabled, resumeBusy,
   stopLabel = uiMessage("shell.stop") }) {
   const stopping = Boolean(running && !hasDraft);
   const continuing = Boolean(!running && resume && !hasDraft);
@@ -49,7 +49,7 @@ export function renderComposerAction(button, { running, hasDraft, sendDisabled,
   if (stopping || continuing) button.setAttribute("aria-disabled", String(Boolean(stopping ? stopBusy : resumeBusy)));
   else button.removeAttribute("aria-disabled");
   const label = stopping ? stopLabel : continuing ? uiMessage(resumeBusy ? "recovery.continuing" : "recovery.resume")
-    : resume ? uiMessage("composer.sendAfterStop", {}, "放弃上一轮，发送新消息") : queue
+    : resume && !queueOnly ? uiMessage("composer.sendAfterStop", {}, "放弃上一轮，发送新消息") : queue || queueOnly
     ? uiMessage("composer.queue", {}, "加入待发送队列")
     : uiMessage("shell.send", {}, "发送任务");
   setUiAttribute(button, "title", label);

@@ -7,7 +7,7 @@ function fixture() {
   const names = ["locale", "theme", "font_size", "density", "submit_mode", "completion_sound",
     "prevent_sleep", "permission_profile", "line_ending", "reasoning_effort", "user_instructions", "reply_language",
     "reply_language_custom", "web_search", "memory", "schedules", "async_compaction", "max_parallel_tools",
-    "max_parallel_subagents", "max_turns", "max_task_model_calls", "max_task_tokens", "model_request_timeout_seconds", "recovery_retries", "ca_pem_path", "open_mode", "confirm_external_write", "proxy_kind",
+    "max_parallel_subagents", "max_turns", "max_task_model_calls", "max_task_tokens", "model_request_timeout_seconds", "recovery_retries", "stream_retries", "ca_pem_path", "open_mode", "confirm_external_write", "proxy_kind",
     "process_preview_kib", "process_turn_kib", "process_capture_mib", "process_store_mib",
     "process_retention_days", "process_auto_save", "process_fold_warnings",
     "proxy_host", "proxy_port", "proxy_user", "proxy_secret_ref", "proxy_bypass", "proxy_clear_secret"];
@@ -103,6 +103,12 @@ test("recovery retries retain zero and configured counts in the settings form pa
   }
   delete form.elements.recovery_retries;
   assert.equal(settingsPatch(form).agent.recovery_retries, 10);
+  for (const count of [0, 2, 10]) {
+    form.elements.stream_retries.value = String(count);
+    assert.equal(settingsPatch(form).agent.stream_retries, count);
+  }
+  delete form.elements.stream_retries;
+  assert.equal(settingsPatch(form).agent.stream_retries, 2);
 });
 
 test("Agent model timeout is sent in seconds and the related controls are adjacent", async () => {
@@ -115,6 +121,7 @@ test("Agent model timeout is sent in seconds and the related controls are adjace
   const fields = Array.from(agent.matchAll(/<(?:input|select|textarea) [^>]*\bname="([^"]+)"/g), match => match[1]);
   assert.equal(fields[fields.indexOf("max_parallel_tools") + 1], "max_parallel_subagents");
   assert.equal(fields[fields.indexOf("model_request_timeout_seconds") + 1], "recovery_retries");
+  assert.equal(fields[fields.indexOf("recovery_retries") + 1], "stream_retries");
 });
 
 test("multiline proxy bypass rules save as a comma-separated list without newline characters", () => {

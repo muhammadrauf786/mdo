@@ -199,6 +199,17 @@ export async function boot() {
   const mobileLayout = window.matchMedia("(max-width: 760px)");
   trackMobileViewport(shell, mobileLayout);
   const prompt = $("#prompt");
+  // The local Android shell owns keyboard behaviour, even when controlling a desktop.
+  const androidComposer = Boolean(globalThis.XsPlatform);
+  if (androidComposer) {
+    prompt.enterKeyHint = "enter";
+    $("#message-edit-input").enterKeyHint = "enter";
+    writeUiText($("#message-edit-help"), uiMessage("messageEdit.androidKeyboardHelp"));
+    $("#shortcut-control-enter-description").parentElement.hidden = true;
+    // Keep the stored desktop preference intact when editing other settings.
+    $("#setting-submit-mode").hidden = true;
+    writeUiText($("#submit-mode-description"), uiMessage("composer.hintAndroid"));
+  }
   let composerContext = null;
   let inlineContext = null, inlineFiles = null, inlineSessions = null, inlineSlash = null;
   let messageEditingKey = "";
@@ -497,6 +508,7 @@ export async function boot() {
   const messageEditDialog = createMessageEditDialog({
     dialog: $("#message-edit-dialog"), form: $("#message-edit-form"),
     input: $("#message-edit-input"), cancel: $("#cancel-message-edit"),
+    enterToSubmit: !androidComposer,
     getText: () => inlineContext?.text() ?? $("#message-edit-input").value,
     restoreText: text => { if (inlineContext) inlineContext.restore(text); else $("#message-edit-input").value = text; },
     onKeyDown: event => inlineFiles?.onKeyDown(event) || inlineSessions?.onKeyDown(event) || inlineSlash?.onKeyDown(event),
@@ -1341,6 +1353,7 @@ export async function boot() {
     () => projectDraftSelection.owner(),
     () => toast(t("composer.newTaskOtherProject"), "error"));
   submissionController = createSubmissionController({
+    resumeStoppedOnSend: !androidComposer,
     isWritePaused: () => purgeRecovery.isPaused() || localServiceReconnecting ||
       (isRemoteTarget() && (!targetState().connected || targetState().runtimeChanged ||
         targetState().selected.mode !== "control")),
@@ -1793,6 +1806,7 @@ export async function boot() {
       : phase || activeRun?.cancel_requested
         ? uiMessage("task.stopping", {}, "正在停止…") : uiMessage("shell.stop");
     renderComposerAction(send, {
+      queueOnly: androidComposer,
       running: Boolean(activeRun && !recovery?.schedule ||
         !recovery && (slashCommands.pendingCount() || submissionTimeline?.busy())),
       hasDraft: Boolean(prompt.value.trim() || composerContext?.hasContexts() ||
@@ -1944,14 +1958,14 @@ export async function boot() {
       ? uiMessage("queue.waitingCapacity") : firstSubmission?.state === "posting" &&
           !submissionController?.isBusy(selectedKey)
       ? uiMessage("composer.hintReviewSubmission") : draftStore.submissions(selectedDraftKey).length
-      ? uiMessage("composer.hintSavingSubmission") : activeRun
+      ? uiMessage("composer.hintSavingSubmission") : !activeRun && route.sessionId && runsStore.get().status === "error"
+      ? uiMessage("composer.hintRunListUnavailable")
+      : androidComposer ? uiMessage("composer.hintAndroid") : activeRun
       ? (guide
         ? uiMessage("composer.hintGuide", {}, "Enter 中断并发送 · Ctrl Enter 排队")
         : uiMessage("composer.hintQueue", {}, "Enter 排队 · Ctrl Enter 中断并发送"))
-      : route.sessionId && runsStore.get().status === "error"
-      ? uiMessage("composer.hintRunListUnavailable")
       : uiMessage("composer.hintIdle", {}, "Enter 发送 · Shift Enter 换行"));
-    writeUiText($("#shortcut-enter-description"), guide
+    writeUiText($("#shortcut-enter-description"), androidComposer ? uiMessage("shortcuts.newline") : guide
       ? uiMessage("composer.shortcutEnterGuide", {}, "发送；运行中中断并优先发送")
       : uiMessage("composer.shortcutEnterQueue", {}, "发送；运行中加入待发送队列"));
     writeUiText($("#shortcut-control-enter-description"), guide
@@ -2955,9 +2969,8 @@ export async function boot() {
     const rawInput = fromComposer ? composerText() : text;
     const origin = navigation.get();
     const originVersion = routeVersion;
-    // An explicit new composer turn replaces the interrupted turn. Existing
-    // queued follow-ups retain their relative order behind this new input.
-    interrupt ||= Boolean(fromComposer && origin.sessionId && composerRecovery());
+    // Android always appends. Only the queue's explicit Steer action may preempt work.
+    interrupt = !androidComposer && (interrupt || Boolean(fromComposer && origin.sessionId && composerRecovery()));
     // Freeze the choice at Send. A preference write can finish after queue
     // admission; dispatch waits for it without dropping this input action.
     const profile = composerProfile.selection();
@@ -3206,6 +3219,7 @@ export async function boot() {
     tokenMeter.refresh();
   });
   prompt.addEventListener("keydown", (event) => {
+    if (androidComposer && event.key === "Enter") return;
     if (slashCommands.onKeyDown(event)) return;
     if (fileMentions.onKeyDown(event)) return;
     if (sessionMentions.onKeyDown(event)) return;

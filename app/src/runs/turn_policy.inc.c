@@ -28,7 +28,9 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
         return;
     }
     if (State == XWORK_RUN_TIMED_OUT || Error->eCode == XWORK_ERROR_TIMEOUT) {
-        MdoTurnDisposition(Turn, "paused", "continue", "deadline");
+        bool StreamTimeout=Error->tModelError.eCode==XLLM_ERROR_TIMEOUT &&
+            Error->tModelError.tDiagnostics.bModelDataDelivered;
+        MdoTurnDisposition(Turn, "paused", "continue", StreamTimeout ? "stream_timeout" : "deadline");
         return;
     }
     if (!strcmp(Error->tModelError.sProviderCode, "partial_length")) {
@@ -64,6 +66,11 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
     }
     if (Error->eCode == XWORK_ERROR_MODEL) {
         cstr Kind = MdoModelErrorKind(&Error->tModelError);
+        cstr Reason=MdoModelStreamReason(Error->tModelError.eCode,&Error->tModelError.tDiagnostics,Turn->StreamRetries);
+        if (Reason && (!strcmp(Kind,"network") || !strcmp(Kind,"invalid_response"))) {
+            MdoTurnDisposition(Turn,"waiting","retry_model",Reason);
+            return;
+        }
         cstr Action = MdoModelRecoveryAction(Kind);
         MdoTurnDisposition(Turn, !strcmp(Action, "check_request") ? "review" : "waiting",
             Action, !strncmp(Kind, "waiting_", 8) ? "model" : Kind);

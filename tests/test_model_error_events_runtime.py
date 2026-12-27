@@ -16,14 +16,37 @@ void ServiceInit(XS_HostInfo* Host) {
     Event.eModelErrorCode=XLLM_ERROR_RATE_LIMIT; Event.uHttpStatus=429;
     Event.sProviderCode="daily_token_limit"; Event.sText="specific final error";
     Event.iTextLength=strlen(Event.sText); Event.tDiagnostics.uAttemptCount=1;
+    Event.sProviderRequestId="req-test:01"; Event.tDiagnostics.bResponseStarted=true;
+    Event.tDiagnostics.iSystemError=-45; Event.tDiagnostics.uResponseStatus=429;
+    strcpy(Event.tDiagnostics.sTransportError,"unsafe header");
     size_t Size=0; char* Json=MdoEventsRecord(&Bridge,1,&Event,"",0,NULL,&Size);
     MdoSessionEventOwned Parsed={0};
     bool Good=Json && MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed);
     printf("current=%u schema=%u kind=%s status=%u attempts=%u\n",Good,
         Parsed.Info.SchemaVersion,Parsed.Info.ModelErrorKind,
         Parsed.Info.ModelHttpStatus,Parsed.Info.ModelAttempts);
+    printf("failure_record=%u\n",Good && Parsed.Info.ModelFailure.Present &&
+        Parsed.Info.ModelFailure.SystemError==-45 && Parsed.Info.ModelFailure.ResponseStatus==429 &&
+        !strcmp(Parsed.Info.ModelFailure.RequestId,"req-test:01") && !strstr(Json,"unsafe header"));
+    size_t ReplayedSize=0;
+    xwork_event Replay={0};Replay.eKind=XWORK_EVENT_ERROR;Replay.uRunId=Event.uRunId;
+    char* Replayed=MdoEventsRecordWithHistory(&Bridge,2,&Replay,"",0,NULL,&ReplayedSize,&Parsed.Info);
     MdoEventsOwnedUnit(&Parsed);
+    Good=Replayed && MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Replayed,ReplayedSize),&Parsed);
+    printf("failure_replayed=%u\n",Good && !strcmp(Parsed.Info.ModelErrorKind,"daily_token_limit") &&
+        !strcmp(Parsed.Info.ModelFailure.RequestId,"req-test:01") && Parsed.Info.ModelFailure.SystemError==-45);
+    MdoEventsOwnedUnit(&Parsed);xrtFree(Replayed);
+    Event.sProviderRequestId=NULL;memset(&Event.tDiagnostics,0,sizeof(Event.tDiagnostics));
     xvalue* Root=xrtJsonParse(xrtStrViewN(Json,Size)); xrtFree(Json);
+    char* Invalid=strstr((Json=xrtJsonStringify(Root,false,&Size)),"req-test:01");
+    if(Invalid)*Invalid=' ';
+    printf("unsafe_receipt_rejected=%u\n",Invalid && !MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed));
+    MdoEventsOwnedUnit(&Parsed);xrtFree(Json);
+    xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_failure"));
+    Json=xrtJsonStringify(Root,false,&Size);
+    Good=MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Json,Size),&Parsed);
+    printf("prior_error=%u\n",Good && !Parsed.Info.ModelFailure.Present);
+    MdoEventsOwnedUnit(&Parsed);xrtFree(Json);
     xrtValueObjectSetNew(Root,XRT_STR_LITERAL("schema_version"),xrtValueUInt(5));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_error_kind"));
     xrtValueObjectRemove(Root,XRT_STR_LITERAL("model_http_status"));
@@ -160,6 +183,7 @@ def main():
         (site / 'probe.c').write_text(PROBE, encoding='utf-8')
         output = run_probe(host, site, base / 'home')
         for expected in ('current=1 schema=16 kind=daily_token_limit status=429 attempts=1',
+                         'failure_record=1', 'failure_replayed=1', 'unsafe_receipt_rejected=1', 'prior_error=1',
                          'local_profile=1 kind=profile_credential_unavailable',
                          'image_profile=1 kind=profile_image_unsupported',
                          'upstream_profile_code=1 kind=authentication_failed',

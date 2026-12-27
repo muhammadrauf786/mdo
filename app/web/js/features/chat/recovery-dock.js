@@ -6,6 +6,7 @@ import { clear, element, errorMessage } from "../../utils/dom.js";
 
 import { createRecoveryDecisions } from "../approvals/recovery-decisions.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
+import { streamFailureKey } from "../../utils/model-errors.js";
 
 const actions = new Set(["check_account", "check_allowance", "check_request", "check_model",
   "check_storage", "repair_context", "retry_model", "reconcile", "extend_budget", "extend_tokens",
@@ -82,7 +83,10 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
 
   function renderTurn(data) {
     const details = turnRecoveryDetails(data);
-    writeUiText(summary, uiMessage("turnRecovery." + details.action));
+    const failure = details.action === "retry_model" && data.recovery_reason === "invalid_tool_arguments"
+      ? "model.error.invalid_tool_arguments"
+      : ["continue", "retry_model"].includes(details.action) && streamFailureKey(data.recovery_reason);
+    writeUiText(summary, uiMessage(failure || "turnRecovery." + details.action));
     if (data.turn_call_limit > 0) container.append(element("div", {
       text: uiMessage("turnRecovery.calls", { used: data.turn_calls, limit: data.turn_call_limit }),
     }));

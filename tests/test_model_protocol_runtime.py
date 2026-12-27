@@ -19,7 +19,7 @@ MESSAGES = 'anthropic-messages'
 CHAT = 'openai-chat-completions'
 ROTATE = ('resp-key', 'resp-headers', 'gemini-headers', 'deepseek-test', 'claude-headers')
 BLOCKED = {'resp-conflict', 'resp-cancelled', 'resp-inprogress', 'resp-item', 'resp-refusal',
-           'resp-noargs', 'resp-badargs', 'chat-refusal', 'chat-bare', 'chat-nostop',
+           'resp-noargs', 'chat-refusal', 'chat-bare', 'chat-nostop',
            'claude-refusal', 'claude-context', 'claude-nostop', 'claude-context-text',
            'claude-length-text', 'resp-filter'}
 MODELS = (*ROTATE, 'resp-final', 'resp-sparse', 'resp-text', 'resp-serial', 'resp-conflict',
@@ -163,9 +163,10 @@ def check(name, history, ui):
     assert len(history) == 2, (name, len(history))
     first, follow = history
     wire = json.dumps(follow)
-    if name == 'resp-repair':
+    if name in ('resp-repair', 'resp-badargs'):
         assert 'TOOL_OK' not in ui and 'function_call_output' not in wire
-        assert 'output token limit' in wire and MARKER not in wire
+        hint = 'output token limit' if name == 'resp-repair' else 'invalid JSON arguments'
+        assert wire.count(hint) == 1 and MARKER not in wire
         return
     if name != 'claude-error':
         assert 'TOOL_OK' in wire and 'OTHER_OK' not in wire, name

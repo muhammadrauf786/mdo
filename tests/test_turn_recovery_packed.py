@@ -38,7 +38,10 @@ class Provider(BaseHTTPRequestHandler):
         request = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         prompts = [m['content'] for m in request['input'] if m.get('role') == 'user']
         key = prompts[-1] if isinstance(prompts[-1], str) else prompts[-1][0]['text']
-        if len(prompts)>1 and ('Repeated tool results without progress' in str(prompts[-1]) or
+        if len(prompts)>1 and 'invalid JSON arguments' in str(prompts[-1]):
+            assert len(prompts)==2 and 'bad-fragment' not in str(request), prompts
+            key = prompts[0] if isinstance(prompts[0], str) else prompts[0][0]['text']
+        elif len(prompts)>1 and ('Repeated tool results without progress' in str(prompts[-1]) or
                                'previous generation had no visible answer' in str(prompts[-1])):
             assert len(prompts)==2, prompts
             key = prompts[0] if isinstance(prompts[0], str) else prompts[0][0]['text']
@@ -49,6 +52,16 @@ class Provider(BaseHTTPRequestHandler):
             assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
         self.calls[key] += 1
         n = self.calls[key]
+        if key.startswith('stream-') and (key != 'stream-once' or n == 1):
+            assert 'unfinished-draft' not in str(request)
+            raw = b'data: {"type":"response.output_text.delta","delta":"unfinished-draft"}\n\n'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('X-Request-Id', f'req-{key}-{n}')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if key == 'truncated' and n == 2:
             assert len(prompts) == 2 and str(prompts).count('draft-marker') == 1, prompts
         status = 200
@@ -57,7 +70,20 @@ class Provider(BaseHTTPRequestHandler):
         body = dict(id=f'resp-{key}-{n}', object='response', model='fixture-followup',
                     status='completed', output=output,
                     usage=dict(input_tokens=12, output_tokens=4, total_tokens=16))
-        if key in ('truncated', 'filtered') and n == 1:
+        if key == 'args-once' and n > 1:
+            results = [item for item in request['input'] if item.get('type') == 'function_call_output']
+            assert [item['call_id'] for item in results] == ['prior-append'], results
+            assert len(prompts) == (1 if n == 2 else 2), prompts
+            assert 'valid-first' not in str(request) and 'invalid-second' not in str(request)
+        if key == 'args-once' and n == 1:
+            body['output'] = [dict(type='function_call', name='write', call_id='prior-append',
+                 arguments=json.dumps(dict(path='prior.txt', content='x', mode='append')))]
+        elif key.startswith('args-') and (key != 'args-once' or n == 2):
+            body['output'] = [
+                dict(type='function_call', call_id='valid-first', name='write',
+                     arguments=json.dumps(dict(path='must-not-exist.txt', mode='overwrite', content='bad'))),
+                dict(type='function_call', call_id='invalid-second', name='read', arguments='{"path":"bad-fragment')]
+        elif key in ('truncated', 'filtered') and n == 1:
             body.update(status='incomplete', incomplete_details=dict(
                 reason='content_filter' if key == 'filtered' else 'max_output_tokens'))
             output[0]['content'][0]['text'] = 'draft-marker'
@@ -238,6 +264,69 @@ def change_limit(port, limit):
         dict(schema_version=1, patch=dict(agent=dict(max_task_model_calls=limit))), headers['etag'])
 
 
+def check_streams(port, home):
+    def configure(normal, stream, calls=0):
+        _, headers = api(port, 'GET', '/api/v1/settings')
+        agent = dict(recovery_retries=normal, stream_retries=stream, max_task_model_calls=calls)
+        api(port, 'PATCH', '/api/v1/settings/settings',
+            dict(schema_version=1, patch=dict(agent=agent)), headers['etag'])
+
+    def submit(name):
+        path = create(port)
+        run, _ = api(port, 'POST', path + '/runs', dict(prompt=name))
+        return path, terminal(port, run)
+
+    configure(0, 0)
+    _, corrected = submit('args-once')
+    assert corrected['turn_state'] == 'completed' and Provider.calls['args-once'] == 3, corrected
+    assert (home/'workspace/prior.txt').read_bytes() == b'x'
+    assert corrected['turn_argument_corrections'] == 1, corrected
+    assert not corrected['turn_retries'] and not corrected['turn_stream_retries'], corrected
+    path, failed = submit('args-always')
+    assert failed['turn_calls'] == 2 and failed['turn_argument_corrections'] == 1, failed
+    assert failed['recovery_reason'] == 'invalid_tool_arguments' and not failed['turn_retry_at'], failed
+    view, _ = api(port, 'GET', path + '/recovery')
+    assert view['turn_argument_corrections'] == 1 and view['recovery_action'] == 'retry_model', view
+    events, _ = api(port, 'GET', path + '/events?after=0&limit=32')
+    assert not any(e['kind'] == 'tool_start' for e in events['items']), events
+    assert any(e.get('model_error_kind') == 'invalid_tool_arguments' for e in events['items']), events
+    run, _ = api(port, 'POST', path + '/resume',
+                 dict(turn_run_id=view['turn_run_id'], recovery_token=view['recovery_token'], decisions=[]))
+    again = terminal(port, run)
+    assert again['turn_argument_corrections'] == 1 and Provider.calls['args-always'] == 3, again
+    configure(0, 0, 1)
+    _, capped = submit('args-limit')
+    assert capped['recovery_action'] == 'extend_budget' and Provider.calls['args-limit'] == 1, capped
+    assert not capped['turn_argument_corrections'] and not (home/'workspace/must-not-exist.txt').exists()
+    print('PASS malformed tool batch suppressed, one correction, manual resume and task cap', flush=True)
+    configure(0, 1)
+    _, done = submit('stream-once')
+    assert done['turn_retries'] == 0 and done['turn_stream_retries'] == 1, done
+    assert done['turn_state'] == 'completed' and Provider.calls['stream-once'] == 2, done
+    path, failed = submit('stream-cut')
+    assert failed['recovery_reason'] == 'stream_exhausted' and not failed['turn_retry_at'], failed
+    view, _ = api(port, 'GET', path + '/recovery')
+    assert view['turn_stream_retries'] == 1 and view['turn_retries'] == 0, view
+    events, _ = api(port, 'GET', path + '/events?after=0&limit=32')
+    error = next(item for item in events['items'] if item['kind'] == 'error')
+    failure = error['model_failure']
+    assert failure['request_id'] == 'req-stream-cut-2' and failure['reason'] == 'stream_exhausted', error
+    assert failure['response_status'] == 200 and failure['progress'] == 'text', error
+    run, _ = api(port, 'POST', path + '/resume',
+                 dict(turn_run_id=view['turn_run_id'], recovery_token=view['recovery_token'], decisions=[]))
+    again = terminal(port, run)
+    assert again['turn_stream_retries'] == 1 and Provider.calls['stream-cut'] == 3, again
+    configure(1, 0)
+    _, disabled = submit('stream-off')
+    assert disabled['recovery_reason'] == 'stream_disabled' and Provider.calls['stream-off'] == 1, disabled
+    configure(0, 2, 1)
+    _, capped = submit('stream-cap')
+    assert capped['recovery_action'] == 'extend_budget' and Provider.calls['stream-cap'] == 1, capped
+    assert not capped['turn_stream_retries'] and not capped['turn_retry_at'], capped
+    configure(10, 2)
+    print('PASS separate stream retries, failure receipts, manual resume and task call cap', flush=True)
+
+
 def check_drafts(port):
     for key, action in [('truncated', 'continue_text'), ('filtered', 'review_filter')]:
         path = create(port)
@@ -399,6 +488,7 @@ def main():
                 assert short['turn_state'] == 'completed' and Provider.calls['short-retry'] == 2
                 print('PASS single dispatch with separate transport retry', flush=True)
                 check_retry_limit(port)
+                check_streams(port, home)
                 check_tokens(port, home)
                 check_drafts(port)
                 check_repetition(port, home)

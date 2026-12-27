@@ -1,5 +1,9 @@
 import { t } from "../i18n.js";
 
+export const streamFailureKey = reason =>
+  ["stream_disabled", "stream_exhausted", "stream_interrupted", "stream_timeout"].includes(reason)
+    ? `model.error.${reason}` : "";
+
 const kinds = new Set([
   "repeated_results", "mdo_task_call_limit",
   "daily_token_limit", "daily_spending_limit", "insufficient_balance", "quota_exceeded",
@@ -8,7 +12,7 @@ const kinds = new Set([
   "permission_denied", "account_restricted", "request_pending", "request_unconfirmed", "model_changed",
   "model_unavailable", "context_limit", "request_too_large", "rate_limited",
   "timeout", "network", "service_unavailable", "invalid_response", "empty_response", "repeated_output", "invalid_request",
-  "output_limit", "context_compaction", "unsafe_tool_response", "content_filter", "partial_length",
+  "output_limit", "context_compaction", "unsafe_tool_response", "invalid_tool_arguments", "content_filter", "partial_length",
   "service_quota_exceeded", "service_configuration", "request_configuration",
   "upstream_rate_limited", "concurrency_limit",
   "profile_model_missing", "profile_protocol_unsupported", "profile_reasoning_unsupported",
@@ -20,8 +24,11 @@ const kinds = new Set([
 
 // Classifications come from the server; unknown/older records retain their
 // original explanation. Provider prose is never guessed to be an account error.
-export function modelErrorMessage(kind, fallback) {
-  return kinds.has(kind) ? t(`model.error.${kind}`, {}, fallback) : fallback;
+export function modelErrorMessage(kind, fallback, failure) {
+  const key = ["network", "invalid_response", "timeout"].includes(kind) && streamFailureKey(failure?.reason);
+  const message = key ? t(key, {}, fallback) : kinds.has(kind) ? t(`model.error.${kind}`, {}, fallback) : fallback;
+  const id = failure?.request_id;
+  return id && /^[a-zA-Z0-9_.:-]{1,159}$/.test(id) ? message + " " + t("model.error.receipt", { id }) : message;
 }
 
 const titles = {
@@ -37,7 +44,7 @@ const titles = {
   request_pending: "pending", request_unconfirmed: "pending", context_limit: "requestLimit",
   request_too_large: "requestLimit", output_limit: "outputLimit",
   context_compaction: "compaction", partial_length: "outputLimit",
-  unsafe_tool_response: "toolBlocked", content_filter: "declined",
+  unsafe_tool_response: "toolBlocked", invalid_tool_arguments: "toolBlocked", content_filter: "declined",
   model_changed: "configuration", model_unavailable: "configuration",
   invalid_request: "configuration", request_configuration: "configuration",
   profile_model_missing: "configuration", profile_protocol_unsupported: "configuration",

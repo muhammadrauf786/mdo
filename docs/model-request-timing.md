@@ -6,6 +6,21 @@ SDK 首模型数据可能为思考或工具调用，并不等同首正文；网�
 
 产品会话事件格式为 16，xwork 事件格式为 4。缺失时间保持未知。旧版会话按[离线切换流程](agent-offline-cutover.md)单独保全。
 
-xwork 在共享预算、取消和截止条件内决定重试。原样重试沿用请求标识，修改输入的纠正请求使用新标识。已完成但不可用的空回答至多纠正一次，纠正提示以合成消息记录，失败草稿不进入后续请求。参见[本地 HTTP 回归](../tests/test_model_retry_runtime.py)。
+xwork 在任务预算、取消和截止条件内决定重试。普通原样重试沿用请求标识。替换断流草稿和修改输入的纠正请求均使用新标识。空回答纠正占普通重试次数。已正常结束但工具参数 JSON 损坏时，确认整批工具均未执行后可单独纠正一次，计入 `turn_argument_corrections`。纠正指令以合成消息记录，失败草稿不进入后续请求。参见[本地 HTTP 回归](../tests/test_model_retry_runtime.py)。
 
 长流程的最终回复保留各次模型调用的耗时与 Request ID，包括只产生工具调用、没有正文的早期请求。缺失的 HTTP 计时以未知处理，不把零值显示成瞬间响应。
+
+## 失败和等待事件
+
+会话事件 `error` 和 `model_retry` 可携带 `model_failure`。字段仅描述该次尝试，旧记录缺失时保持未知。
+
+| 字段 | 排查方法 |
+| --- | --- |
+| `request_id` | 通过字符和长度校验的响应请求编号。未收到编号时为空，不回填上传幂等键。 |
+| `response_status`、`delivered` | 收到的响应头状态及是否已交付模型数据。响应头为 200 仍可能中途断开。外层 `model_http_status` 保留错误分类使用的状态。 |
+| `transport_phase`、`transport_error`、`transport_status`、`system_error` | 传输阶段、固定错误名、传输结果及系统错误码。 |
+| `duration_ms`、`timeout_ms` | 本次传输耗时与请求开始时的有效等待上限，单位为毫秒。任务截止时间仍然有效。 |
+| `progress`、`last_progress_ms` | 最后一次有效增量的类型和距传输开始的毫秒数。类型为 `text`、`reasoning`、`tool` 或 `none`。有进度时，可用耗时减去该偏移量估算末段静默时长。 |
+| `reason` | 等待状态或[断流停止原因](long-task-recovery.md)。无专门原因时为空，结合外层 `model_error_kind` 判断。 |
+
+工具名或参数的非空白增量也会刷新等待窗口。它们可能不会在聊天记录中逐段显示。仅凭最后可见的正文时间无法还原断流前的静默时长。诊断中不写入增量内容。[本地流式回归](../tests/test_stream_recovery_runtime.py)分别模拟工具参数、心跳和连接中断。

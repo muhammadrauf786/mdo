@@ -23,7 +23,7 @@ function matches(item, submission) {
 // queue when there is no older intent to recover.
 export function createSubmissionController({ draftStore, promptQueue,
   onPersisted, onPromoted, onConsumed, onReview, onRestored, onChange, onBuffered, onBufferChange,
-  isWritePaused = () => false }) {
+  isWritePaused = () => false, resumeStoppedOnSend = true }) {
   const pumping = new Set();
   const releasing = new Set();
   const submitting = new Set();
@@ -342,7 +342,7 @@ export function createSubmissionController({ draftStore, promptQueue,
     const { projectId, sessionId } = owner(key);
     const origin = promptQueue.stamp?.();
     try {
-      await promptQueue.admit(projectId, sessionId, submission);
+      await promptQueue.admit(projectId, sessionId, submission, { resumeStopped: resumeStoppedOnSend });
     } catch (error) {
       if (promptQueue.stamp?.() !== origin) return false;
       const retryable = !error?.status || error.status >= 500 ||

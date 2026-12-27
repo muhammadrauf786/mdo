@@ -62,7 +62,10 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
         MdoAgentsMeasureCatalog(Owner,Instance,View,&Estimate,false);
     }
     bool Retry=Lease->Kind==XWORK_MODEL_RETRY || Lease->Kind==XWORK_MODEL_CORRECTION;
+    bool Stream=Lease->Kind==XWORK_MODEL_STREAM_RETRY;
+    bool Repair=Lease->Kind==XWORK_MODEL_ARGUMENT_CORRECTION;
     uint32 RetryLimit=Retry ? MdoRecoveryRetryLimit() : 0;
+    uint32 StreamLimit=Stream ? MdoStreamRetryLimit() : 0;
     /* Consult the live owner outside InstanceLock. An in-flight edit may
      * have revoked this attempt or changed its budget in either direction. */
     uint64 GoalLeft=UINT64_MAX;
@@ -76,7 +79,13 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
     MdoTurnRecovery* Turn=&Owner->Turn;
     uint64 Total=MdoTokenSum(View->uDemandTokens,View->uMaxOutputTokens);
     xwork_model_admission Decision=XWORK_MODEL_REFUSE;
-    if (Retry && !MdoTurnCanRetry(Turn,RetryLimit)) {
+    if (Repair && Turn->ArgumentCorrections) {
+        /* Another agent may have claimed the turn's correction meanwhile. */
+        MdoAgentsRouteError(Error,"argument_correction_limit","Tool argument correction already used.");
+    } else if (Stream && Turn->StreamRetries>=StreamLimit) {
+        MdoAgentsRouteError(Error,"stream_retry_limit","Draft replacement budget exhausted for this turn.");
+        Error->eCode=XLLM_ERROR_LIMIT;
+    } else if (Retry && !MdoTurnCanRetry(Turn,RetryLimit)) {
         MdoAgentsRouteError(Error,"retry_limit","Automatic retries exhausted for this turn.");
         Error->eCode=XLLM_ERROR_LIMIT;
     } else if (Owner->TaskCallLimit && Owner->TaskCalls>=Owner->TaskCallLimit)
@@ -89,6 +98,8 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
         Next.Calls=Owner->TaskCalls;
         if (Next.Calls<UINT32_MAX) ++Next.Calls;
         if (Retry && Next.Retries<UINT32_MAX) ++Next.Retries;
+        if (Stream) ++Next.StreamRetries;
+        if (Repair) ++Next.ArgumentCorrections;
         Next.Limit=Owner->TaskCallLimit;
         Next.Tokens=MdoTokenSum(Next.Tokens,Total);
         Next.TokenLimit=Owner->TaskTokenLimit;
@@ -135,13 +146,43 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
         Lease->Provider.OnFailure(Lease->Provider.pLease,Error,Exchanged,Failure);
         if (Failure->eMode==XWORK_MODEL_RETRY_DENY) return;
     }
+    if (Error->eCode==XLLM_ERROR_TOOL_ARGUMENTS) {
+        /* Only xllm can certify a complete generation rejected before hooks.
+         * Never infer this from provider prose or an ordinary parse error. */
+        if (Exchanged && !Lease->Summary && Failure->eMode==XWORK_MODEL_RETRY_DEFAULT) {
+            xrtMutexLock(Lease->Owner->InstanceLock);
+            bool Available=!Lease->Owner->Turn.ArgumentCorrections;
+            xrtMutexUnlock(Lease->Owner->InstanceLock);
+            Failure->eMode=Available ? XWORK_MODEL_RETRY_ARGUMENTS : XWORK_MODEL_RETRY_DENY;
+        }
+        return;
+    }
     /* A replacement draft is a new, budgeted generation. Its interrupted
      * predecessor already has a receipt. Only xwork may decide to discard it,
      * before a tool is dispatched. Never rotate a key on ambiguous upload. */
-    if (Lease->Online && Exchanged && (Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+    if (Exchanged && (Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
         (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered))) {
-        if (Lease->Root) Lease->Owner->RootRequestId[0]=0;
-        else if (Lease->Instance) Lease->Instance->ModelRequestId[0]=0;
+        if (!Lease->Summary) {
+            if (Failure->eMode!=XWORK_MODEL_RETRY_DEFAULT) return;
+            if ((!Error->tDiagnostics.bModelDataDelivered && Lease->Online) ||
+                (strcmp(Kind,"network") && strcmp(Kind,"invalid_response"))) {
+                Failure->eMode=XWORK_MODEL_RETRY_DENY;
+                return;
+            }
+            /* Check before announcing a retry, then reserve under the same
+             * lock as calls and tokens at admission. Children share this cap. */
+            uint32 Limit=MdoStreamRetryLimit();
+            xrtMutexLock(Lease->Owner->InstanceLock);
+            bool Allowed=Lease->Owner->Turn.StreamRetries<Limit;
+            xrtMutexUnlock(Lease->Owner->InstanceLock);
+            Failure->eMode=Allowed ? XWORK_MODEL_RETRY_STREAM : XWORK_MODEL_RETRY_DENY;
+            Failure->uStreamRetryLimit=Limit;
+            return;
+        }
+        if (Lease->Online) {
+            if (Lease->Root) Lease->Owner->RootRequestId[0]=0;
+            else if (Lease->Instance) Lease->Instance->ModelRequestId[0]=0;
+        }
     }
     /* A timed wake gets one exchange. A configuration refusal needs
      * time for an operator to repair it, not a burst of short retries. */
@@ -191,7 +232,7 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
          * in the live workbench counts. A cancelled start may have no exchange. */
         if (Lease->Root && (Usage || Lease->Exchanged || (Error && Error->tDiagnostics.uAttemptCount))) {
             ++Owner->LiveModels;
-            if (!Lease->Summary && Lease->Kind!=XWORK_MODEL_RETRY &&
+            if (!Lease->Summary && Lease->Kind!=XWORK_MODEL_RETRY && Lease->Kind!=XWORK_MODEL_STREAM_RETRY &&
                 Lease->Kind!=XWORK_MODEL_RECONNECT) ++Owner->LiveTurns;
         }
         Turn->Tokens=MdoTokenSum(Turn->Tokens>=Reserved?Turn->Tokens-Reserved:0,Used);
