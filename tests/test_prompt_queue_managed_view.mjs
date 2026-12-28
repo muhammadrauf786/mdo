@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { TestElement, testDocument } from "./helpers/extension-dom.mjs";
 import { createPromptQueue } from "../app/web/js/features/chat/prompt-queue.js";
+import { api } from "../app/web/js/api/client.js";
 
 test("out-of-order removals cannot skip a revision or suppress the newer full snapshot", async context => {
   globalThis.document = testDocument();
@@ -99,4 +100,37 @@ test("a page dispatches only for an explicit legacy owner in the current target 
   assert.equal(legacy(), true);
   target = "three";
   assert.equal(legacy(), false);
+});
+
+test("opening a conversation during startup silently paints the current queue with one shared reread", async context => {
+  globalThis.document = testDocument();
+  globalThis.window = Object.assign(new EventTarget(), { setTimeout, clearTimeout });
+  const container = new TestElement("div");
+  container.ownerDocument = document;
+  document.body.append(container);
+  const route = { view: "workspace", projectId: "default", sessionId: "one" };
+  const painted = [], feedback = [], methods = [];
+  const queue = createPromptQueue({ container, isRunActive: () => false,
+    navigation: { get: () => route, subscribe() {} },
+    onFeedback: error => feedback.push(error),
+    onUpdated: () => painted.push(container.querySelector(".prompt-queue-text")?.textContent) });
+  const reply = (text, revision) => Response.json({ ok: true, data: { revision, managed: true,
+    items: [{ id: "a".repeat(32), text, attachments: [], priority: false, state: "pending" }] } });
+  let release;
+  context.mock.method(globalThis, "fetch", async (path, options) => {
+    if (path.endsWith("/project-purge-intent"))
+      return Response.json({ ok: true, data: {} }, { headers: { "X-Mdo-Write-Token": "f".repeat(32) + "-0" } });
+    methods.push(options.method);
+    if (methods.length === 1) return new Promise(resolve => { release = resolve; });
+    return reply("current", 2);
+  });
+  const opening = Promise.all([queue.refreshView("default", "one"), queue.refreshView("default", "one")]);
+  await new Promise(resolve => setImmediate(resolve));
+  await api.get("/project-purge-intent");
+  release(reply("stale", 9));
+  assert.deepEqual(await opening, [true, true]);
+  assert.deepEqual(painted, ["current"]);
+  assert.deepEqual(methods, ["GET", "GET"]);
+  assert.deepEqual(feedback, []);
+  assert.equal(queue.usesNativeDispatch("default", "one"), true);
 });

@@ -12,18 +12,18 @@ const ok = data => Response.json({ ok: true, data });
 const fail = (code = "queue_unavailable", status = 503) => Response.json({ ok: false,
   error: { code, message: code } }, { status });
 
-function fixture(stamp) {
+function fixture(stamp, route = {}) {
   let time = 0, next = 0;
   const timers = new Map(), events = new EventTarget();
   const createRecovery = () => createRequestRecovery({ now: () => time, random: () => 0,
     setTimer(fn, wait) { const key = ++next; timers.set(key, { fn, at: time + wait }); return key; },
     clearTimer(key) { timers.delete(key); }, eventTarget: events });
-  // Exercise real queue state and HTTP code for a background session. The
-  // physical rendering paths are covered by separate real-browser fixtures.
+  // Exercise real queue state and HTTP code. Visible rows are covered by
+  // the managed view tests.
   const queue = createPromptQueue({ createRecovery, stamp,
     container: { dataset: {}, hidden: true, contains: () => false,
       replaceChildren() {}, querySelector: () => null },
-    navigation: { get: () => ({}), subscribe() {} }, isRunActive: () => false,
+    navigation: { get: () => route, subscribe() {} }, isRunActive: () => false,
   });
   async function settle(promise) {
     let done = false, result, error;
@@ -112,6 +112,79 @@ test("a new target owns its load, cache and gate even with identical session IDs
   assert.equal(env.queue.peek("default", "one").text, "new");
 });
 
+test("a target change refreshes only the view and aborts a send sharing the old read", async context => {
+  let target = "first", release;
+  const env = fixture(() => target, { view: "workspace", projectId: "default", sessionId: "one" });
+  const methods = [];
+  context.mock.method(globalThis, "fetch", async (_path, options) => {
+    methods.push(options.method);
+    if (methods.length === 1) return new Promise(resolve => { release = resolve; });
+    return ok({ revision: 1, items: [] });
+  });
+  const view = env.queue.refreshView("default", "one");
+  const send = assert.rejects(env.queue.enqueue("default", "one", "old input"), { name: "AbortError" });
+  await flush();
+  target = "second";
+  release(ok({ revision: 9, items: [item("stale")] }));
+  assert.equal(await env.settle(view), false, "the old caller cannot dispatch on the new device");
+  await send;
+  assert.equal(env.queue.snapshot("default", "one").revision, 1);
+  assert.deepEqual(methods, ["GET", "GET"]);
+});
+
+test("a stale view neither reloads a departed session nor replaces an already refreshed queue", async context => {
+  const route = { view: "workspace", projectId: "default", sessionId: "one" };
+  let target = 1, release, reads = 0;
+  const env = fixture(() => target, route);
+  context.mock.method(globalThis, "fetch", async () => {
+    if (++reads < 3) return new Promise(resolve => { release = resolve; });
+    return ok({ revision: 2, items: [] });
+  });
+  const refresh = () => env.queue.refreshView("default", "one");
+  const departed = refresh(); await flush();
+  ++target; route.sessionId = "two";
+  release(ok({ revision: 8, items: [] }));
+  assert.equal(await env.settle(departed), false);
+  assert.equal(reads, 1);
+  route.sessionId = "one";
+  const late = refresh(); await flush();
+  ++target;
+  assert.equal(await env.settle(refresh()), true);
+  release(ok({ revision: 9, items: [] }));
+  assert.equal(await env.settle(late), false);
+  assert.equal(reads, 3);
+  assert.equal(env.queue.snapshot("default", "one").revision, 2);
+});
+
+test("view recovery is bounded and reports a real failure on the current target", async context => {
+  let target = 0, reads = 0;
+  const env = fixture(() => target, { view: "workspace", projectId: "default", sessionId: "one" });
+  context.mock.method(globalThis, "fetch", async () => {
+    if (++reads === 4) return fail("permission_denied", 403);
+    ++target;
+    return ok({ items: [] });
+  });
+  const refresh = () => env.settle(env.queue.refreshView("default", "one"));
+  assert.equal(await refresh(), false);
+  assert.equal(reads, 2);
+  await assert.rejects(refresh(), { code: "permission_denied" });
+  assert.equal(reads, 4);
+});
+
+test("a queue rendered before startup finishes needs one refresh when its owner changes", async context => {
+  let target = 1, reads = 0;
+  const env = fixture(() => target, { view: "workspace", projectId: "default", sessionId: "one" });
+  context.mock.method(globalThis, "fetch", async () => ok({ items: [], revision: ++reads }));
+  assert.equal(env.queue.hasStaleView(), false);
+  await env.settle(env.queue.refreshView("default", "one"));
+  assert.equal(env.queue.hasStaleView(), false);
+  ++target;
+  assert.equal(env.queue.hasStaleView(), true);
+  await env.settle(env.queue.refreshView("default", "one"));
+  assert.equal(env.queue.hasStaleView(), false);
+  assert.equal(env.queue.snapshot("default", "one").revision, 2);
+});
+
 test("a full 256-item queue is a valid snapshot", () => {
   const items = Array.from({ length: 256 }, (_, index) => ({
     ...item(), id: index.toString(16).padStart(32, "0"),
@@ -148,12 +221,15 @@ test("hung transport cannot permanently occupy a session queue load", async cont
 });
 
 test("page exit cancels a hung read and ignores its late queue", async context => {
-  const env = fixture(); let release;
-  context.mock.method(globalThis, "fetch", () => new Promise(resolve => { release = resolve; }));
-  const loading = env.queue.select("default", "left"); await flush();
+  let target = 1, reads = 0, release;
+  const env = fixture(() => target, { view: "workspace", projectId: "default", sessionId: "left" });
+  context.mock.method(globalThis, "fetch", () => new Promise(resolve => { ++reads; release = resolve; }));
+  const loading = env.queue.refreshView("default", "left"); await flush();
+  ++target;
   env.events.dispatchEvent(new Event("pagehide"));
   await assert.rejects(env.settle(loading), { name: "AbortError" });
   release(ok({ items: [item("late")] })); await flush();
+  assert.equal(reads, 1);
   assert.equal(env.queue.find("default", "left", id), null);
   assert.equal(env.queue.hasUnsettled("default", "left"), false);
 });

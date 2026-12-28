@@ -2004,7 +2004,9 @@ export async function boot() {
       draftStore.resumeSaves();
       void projectDraftSelection.restoreLegacy();
       void newTaskController.reconcile();
-      if (selectedKey) void submissionController.reconcile(selectedKey);
+      // The queue may already have rendered before the startup token arrived.
+      if (promptQueue.hasStaleView()) void refreshSelectedQueue();
+      else if (selectedKey) void submissionController.reconcile(selectedKey);
       // An early recovery inspection can finish before startup's write gate.
       // Admit it only now; waiting for permission must not consume its attempt.
       void loadRecovery();
@@ -2452,7 +2454,7 @@ export async function boot() {
     const selected = navigation.get();
     if (selected.view !== "workspace" || !selected.sessionId) return;
     try {
-      await promptQueue.select(selected.projectId, selected.sessionId);
+      if (!await promptQueue.refreshView(selected.projectId, selected.sessionId)) return;
       await submissionController.reconcile(`${selected.projectId}/${selected.sessionId}`);
       if (draftStore.isRunUncertain(`${selected.projectId}/${selected.sessionId}`))
         showComposerError(uncertainRunError());
@@ -2607,8 +2609,7 @@ export async function boot() {
           // must not hold the queue gate for this already selected session.
           void loadSessions();
           if (!stillSelected()) return;
-          await promptQueue.select(projectId, sessionId);
-          if (!stillSelected()) return;
+          if (!await promptQueue.refreshView(projectId, sessionId) || !stillSelected()) return;
           await submissionController.reconcile(key);
         } catch (error) {
           if (stillSelected()) showComposerError(error);
@@ -2658,9 +2659,9 @@ export async function boot() {
       const detailReady = waitForSelectedDetail({ navigation,
         store: sessionDetailStore, isSelected: stillSelected });
       void loadSession(projectId, sessionId);
-      const [detail] = await Promise.all([detailReady, loadRuns(), loadRecovery(),
-        promptQueue.select(projectId, sessionId)]);
-      if (!stillSelected()) return;
+      const [detail, queueReady] = await Promise.all([detailReady,
+        promptQueue.refreshView(projectId, sessionId), loadRuns(), loadRecovery()]);
+      if (!queueReady || !stillSelected()) return;
       if (detail?.status !== "ready") return;
       if (detail.data?.project_id !== projectId || detail.data?.id !== sessionId) {
         sessionDetailStore.setError(new Error(uiErrorText("error.detail.sessionDetailDoesNotMatchTheSelectedTask", {}, "Session detail does not match the selected task")));

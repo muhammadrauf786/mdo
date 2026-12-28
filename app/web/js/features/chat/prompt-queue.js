@@ -10,6 +10,10 @@ import { findModel } from "../../utils/models.js";
 import { createQueueReorder } from "./queue-reorder.js";
 import { promptContextSummary, promptContextText } from "./prompt-context.js";
 
+class QueueTargetChanged extends DOMException {
+  constructor() { super("Queue target changed", "AbortError"); }
+}
+
 function sessionKey(projectId, sessionId) {
   return projectId && sessionId
     ? `${resourceId(projectId, "project")}/${resourceId(sessionId, "session")}` : "";
@@ -264,7 +268,7 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
     const entry = { origin };
     entry.request = (async () => {
       const response = await transport.readQueue(key);
-      if (transport.stamp() !== origin) throw new DOMException("Queue target changed", "AbortError");
+      if (transport.stamp() !== origin) throw new QueueTargetChanged();
       if (loads.get(key) !== entry) return;
       const latest = snapshotFor(key, origin);
       const known = latest?.data.revision;
@@ -283,6 +287,29 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
       throw error;
     }
     finally { if (loads.get(key) === entry) loads.delete(key); }
+  }
+
+  // Only the visible queue may follow a stale read. Keep select() and all
+  // read-before-write callers bound to their original target.
+  async function refreshView(projectId, sessionId) {
+    const key = sessionKey(projectId, sessionId);
+    const selected = () => key && navigation.get().view === "workspace" && selectedKey() === key;
+    const owner = transport.stamp({ viewOnly: true });
+    for (let attempt = 0; attempt < 2 && selected(); ++attempt) {
+      const origin = transport.stamp();
+      try {
+        // On a target change reuse a newer snapshot or join its pending GET.
+        await load(key, attempt === 0);
+      } catch (error) {
+        if (error instanceof QueueTargetChanged) continue;
+        throw error;
+      }
+      if (transport.stamp() !== origin) continue;
+      // A different device can display its own queue, but must never inherit
+      // reconciliation or dispatch from the previous selection.
+      return selected() && transport.stamp({ viewOnly: true }) === owner;
+    }
+    return false;
   }
 
   async function postItem(projectId, sessionId, text,
@@ -600,6 +627,11 @@ export function createPromptQueue({ container, navigation, isRunActive, stagedEn
   subscribeLocale(invalidateCards);
   return Object.freeze({
     newId,
+    refreshView,
+    hasStaleView() {
+      const key = selectedKey();
+      return navigation.get().view === "workspace" && snapshots.has(key) && !snapshotFor(key);
+    },
     stamp: () => transport.stamp(),
     applyDelta(data) {
       const key = selectedKey();

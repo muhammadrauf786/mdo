@@ -6,8 +6,13 @@ import { targetState } from "../../api/target.js";
 
 export const MAX_QUEUE_ITEMS = 256;
 
-const epoch = () => JSON.stringify([targetState().selected,
-  targetState().runtimeChanged, currentPageWriteToken()]);
+// Startup can initialize the page token while the same workspace is open.
+// Only a view may follow that transition. Cache and write owners include it.
+function epoch({ viewOnly = false } = {}) {
+  const { selected, runtimeChanged } = targetState();
+  return JSON.stringify(viewOnly ? [selected, Boolean(runtimeChanged)] :
+    [selected, runtimeChanged, currentPageWriteToken()]);
+}
 const definite = new Set(["quota_exceeded", "daily_token_limit", "service_quota_exceeded", "insufficient_balance"]);
 const uncertain = error => !definite.has(error?.code) && (isTransientReadError(error) ||
   ["invalid_response", "queue_unavailable", "remote_result_unconfirmed"].includes(error?.code));
