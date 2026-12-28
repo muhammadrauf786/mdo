@@ -2845,7 +2845,7 @@ export async function boot() {
       settings.addEventListener("click", () => navigation.openSettings("agents"));
       composerError.append(settings);
     }
-    if (error?.code === "new_task_unconfirmed") {
+    if (error?.code === "new_task_unconfirmed" && !draftStore.hasConflict("")) {
       const review = element("button", {
         className: "composer-error-action",
         text: uiMessage(newTaskController.canChangeProfile()

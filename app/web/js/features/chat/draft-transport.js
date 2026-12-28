@@ -21,9 +21,14 @@ export function draftEndpoint(key) {
   return `/projects/${resourceId(project, "project")}/sessions/${resourceId(session, "session")}/draft`;
 }
 
-// A versioned draft PUT may be retried only after a read still shows its
-// original revision, using the identical snapshot. The server's draft lock
-// accepts at most one such update. Other mutations remain single attempts.
+export function emptyGlobalDraft(data) {
+  return data?.text === "" && Array.isArray(data.attachments) && !data.attachments.length &&
+    Array.isArray(data.submissions) && !data.submissions.length && data.submission == null &&
+    data.new_task === null && data.composer_profile == null && data.run_admission_uncertain === false;
+}
+
+// An unconfirmed PUT may only retry the identical versioned snapshot.
+// A definite rejection of an initial task has a separate one-shot guard.
 export function createDraftTransport({ matchesSnapshot, createRecovery = createRequestRecovery,
   epoch = stamp } = {}) {
   if (typeof matchesSnapshot !== "function" || typeof epoch !== "function")
@@ -69,7 +74,7 @@ export function createDraftTransport({ matchesSnapshot, createRecovery = createR
       }
     }, { key });
   }
-  async function save(key, body, { keepalive = false } = {}) {
+  async function save(key, body, { keepalive = false, projectRevision = null } = {}) {
     let previous = pending.get(key);
     const isNew = !previous;
     if (!previous) {
@@ -95,11 +100,14 @@ export function createDraftTransport({ matchesSnapshot, createRecovery = createR
         return checked(await api.put(draftEndpoint(key), snapshot,
           { keepalive: previous.keepalive, signal }), signal);
       };
+      let canClaim = false;
       if (isNew) {
         try { return accepted(await recovery.request(write, { retry: false })); }
         catch (error) {
           if (error?.name === "AbortError") throw error;
           if (!uncertain(error) && error?.code !== "draft_conflict") { pending.delete(key); throw error; }
+          canClaim = !key && Number.isSafeInteger(projectRevision) && projectRevision >= 0 &&
+            error?.status === 409 && error.code === "draft_conflict";
         }
       }
       try {
@@ -109,6 +117,17 @@ export function createDraftTransport({ matchesSnapshot, createRecovery = createR
           const current = revision(response.data);
           if (current > snapshot.revision) {
             const matches = matchesSnapshot(key, response.data, snapshot);
+            // Another page may have completed a task and emptied the global
+            // draft again. Check that it didn't consume our project text too.
+            if (!matches && canClaim && emptyGlobalDraft(response.data)) {
+              const project = draftEndpoint("project:" + snapshot.new_task.project_id);
+              const source = checked(await api.get(project, { signal }), signal).data;
+              if (revision(source) === projectRevision && source.text === snapshot.submissions[0].text) {
+                canClaim = false;
+                snapshot.revision = current; // Also pins pending confirmation to this CAS.
+                return accepted(await write(signal));
+              }
+            }
             pending.delete(key); // The older CAS can no longer commit.
             if (matches) return { response, body: snapshot };
             throw Object.assign(new ApiError(uiErrorText("error.detail.theDraftChangedInAnotherWindow", {}, "The draft changed in another window"),
@@ -116,6 +135,7 @@ export function createDraftTransport({ matchesSnapshot, createRecovery = createR
           }
           if (current < snapshot.revision)
             throw new ApiError(uiErrorText("error.detail.draftConfirmationIsPending", {}, "Draft confirmation is pending"), { code: "draft_confirmation_pending" });
+          canClaim = false;
           return accepted(await write(signal));
         }, { retryable: error => uncertain(error) || error?.code === "draft_confirmation_pending" ||
           (error?.code === "draft_conflict" && !error.peerDraftChanged) });

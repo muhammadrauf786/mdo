@@ -2,7 +2,7 @@ import { t as uiErrorText, t } from "../../i18n.js";
 import { ApiError, api, resourceId } from "../../api/client.js";
 import { isTransientReadError } from "../../api/read-recovery.js";
 import { createRequestRecovery } from "../../api/request-recovery.js";
-import { createDraftTransport, draftEndpoint as endpoint } from "./draft-transport.js";
+import { createDraftTransport, draftEndpoint as endpoint, emptyGlobalDraft } from "./draft-transport.js";
 
 const SAVE_DELAY_MS = 300;
 const MAX_SUBMISSIONS = 20;
@@ -198,6 +198,7 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
         const response = await recovery.request(signal => api.get(endpoint(key), { signal }));
         if (forgotten.has(key) || current.retired) return;
         current.revision = Number(response.data.revision);
+        if (!key) current.globalWasEmpty = emptyGlobalDraft(response.data);
         // A local edit may precede the GET response. Never clear a persisted
         // review guard while saving that edit.
         current.uncertainRun ||= response.data.run_admission_uncertain === true;
@@ -256,6 +257,20 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
     return current.loading;
   }
 
+  // Only the first transfer from a saved project editor may claim an empty
+  // global draft. Never rebase an existing task, an edit or a migration.
+  function initialProjectRevision(current, body) {
+    const task = body.new_task, first = body.submissions[0];
+    if (!current.globalWasEmpty || task?.phase !== "creating" ||
+        body.text || body.attachments.length || body.composer_profile || body.run_admission_uncertain ||
+        body.submissions.length !== 1 || first.state !== "prepared" ||
+        first.id !== task.session_id || !current.unpersisted.has(first.id) ||
+        first.attachments.length || !first.text) return null;
+    const source = entries.get(projectDraftKey(task.project_id));
+    return source?.loaded && !source.dirty && !source.saving && !source.conflict &&
+      source.text === first.text && !source.attachments.length ? source.revision : null;
+  }
+
   async function flush(key) {
     if (forgotten.has(key)) return true;
     const current = entry(key);
@@ -288,13 +303,15 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
             composer_profile: stagedProfile };
           if (!key) body.new_task = stagedNewTask;
           const keepalive = encoder.encode(JSON.stringify(body)).length <= 60 * 1024;
-          const saved = await transport.save(key, body, { keepalive });
+          const saved = await transport.save(key, body, { keepalive,
+            projectRevision: !key ? initialProjectRevision(current, body) : null });
           if (forgotten.has(key) || current.retired) return;
           const response = saved.response;
           // A previous uncertain save may be confirmed before this newer
           // edit. Acknowledge its actual snapshot, then persist the new edit.
           const confirmed = saved.body;
           current.revision = Number(response.data.revision);
+          if (!key) current.globalWasEmpty = emptyGlobalDraft(response.data);
           current.saveRetries = 0;
           current.error = null;
           if (sameProfile(current.composerProfile, confirmed.composer_profile))
@@ -541,6 +558,7 @@ export function createDraftStore({ onRestore, onError, onSaved, onLoaded = () =>
     },
     clear(key) { edit(key, "", [], true); },
     isLoaded(key) { return entry(key).loaded; },
+    hasConflict(key) { return entry(key).conflict; },
     isDraftDurable(key, text, attachments) {
       const current = entry(key);
       return current.loaded && !current.dirty && !current.conflict &&

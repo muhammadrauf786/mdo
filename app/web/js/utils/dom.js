@@ -250,7 +250,7 @@ const API_ERROR_COPY = Object.freeze({
   queue_unavailable: ["error.queueUnavailable",
     "暂时无法核对或保存待发送队列；请保留输入，稍后刷新。"],
   draft_conflict: ["error.draftConflict",
-    "草稿已在其他窗口修改，请刷新后核对。"],
+    "草稿版本已变化。请先复制未发送的内容，再刷新核对。"],
   draft_full: ["error.draftFull",
     "待提交输入已达上限，请先处理前面的消息。"],
   draft_invalid: ["error.draftInvalid",
