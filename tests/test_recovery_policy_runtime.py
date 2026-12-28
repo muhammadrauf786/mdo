@@ -60,6 +60,7 @@ void ServiceInit(XS_HostInfo* host)
         XWORK_RESULT_ERROR,"empty_response",2,0,1)&&ok;
     ok=FixtureAttempt("empty-recover",model,MdoDeadlineAfterUs(5000000u),false,
         XWORK_RESULT_OK,"unknown",2,0,1)&&ok;
+    /* The provider quota floor exceeds the five-second run deadline. */
     RUN("quota",XWORK_RESULT_ERROR,"service_quota_exceeded",1,0);
     RUN("quota-hint",XWORK_RESULT_ERROR,"service_quota_exceeded",1,0);
     RUN("balance",XWORK_RESULT_ERROR,"insufficient_balance",1,0);
@@ -111,7 +112,12 @@ class Endpoint(BaseHTTPRequestHandler):
             "stop":(429,"rate_limit_exceeded"),
         }.get(name)
         if name=="upstream-delay" and n==1:
+            self.server.refused_key=self.headers.get("Idempotency-Key")
+            assert self.server.refused_key
             error=(429,"rate_limit_exceeded")
+        elif name=="upstream-delay":
+            key=self.headers.get("Idempotency-Key")
+            assert key and key!=self.server.refused_key
         if name=="mixed" and n==2:
             error=(401,"login_required")
         if error:

@@ -41,6 +41,7 @@ export function modelRetryCopy(item, now = Date.now()) {
   // would incorrectly tell the user to manually continue a running task.
   const automatic = waitKind === "waiting_network" || waitKind === "waiting_response" || waitKind === "waiting_stream" ||
     waitKind === "waiting_compaction" || waitKind === "waiting_verification" ||
+    waitKind === "waiting_quota_reset" ||
     (waitKind === "waiting_rate_limit" && item.errorKind === "rate_limited");
   const reason = item.retryWaiting && !automatic && waitKind !== "waiting_forbidden" &&
       (item.waitKind || item.errorKind === "concurrency_limit" || item.errorKind === "upstream_rate_limited")

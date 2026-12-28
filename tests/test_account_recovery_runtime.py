@@ -21,6 +21,8 @@ def main():
         ('test_online_model_auth_account.py', []),
         ('test_agent_account_recovery.py', []),
         ('test_agent_account_recovery.py', ['--request-quota']),
+        *(('test_agent_account_recovery.py', ['--provider-quota', mode, '--retries', limit])
+          for mode, limit in (('exhaust','0'), ('exhaust','2'), ('recover','1'), ('stop','2'), ('long','1'))),
         ('test_agent_account_recovery.py', ['--stream-failure', 'network', '--retries', '10']),
         *(('test_agent_account_recovery.py', ['--stream-failure', mode, '--retries', '0'])
           for mode in ('network', 'timeout', 'eof', 'early', 'empty', 'thought', 'thought-length', 'repeat', 'cut', 'overload', 'output', 'malformed', 'stop')),

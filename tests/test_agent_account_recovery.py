@@ -22,6 +22,7 @@ class RecoveryService(Service):
     relogin=False
     ledger_fault=None
     request_quota=False
+    provider_quota=None
     stream_failure=None
     stream_drops=0
     request_times=[]
@@ -61,6 +62,27 @@ class RecoveryService(Service):
             return self.reply({"id":1,"access_token":"fresh-fixture-token","refresh_token":"b"*64,
                                "token_type":"Bearer","expires_in":900})
         cls.calls+=1
+        if cls.provider_quota and cls.calls>1:
+            if cls.calls==2:
+                # Reproduce a malformed batch after a completed tool. The
+                # provider rejects the following correction, not the tool.
+                invalid={"index":0,"id":"bad","type":"function",
+                         "function":{"name":"ls","arguments":'{"path":'}}
+                return self.raw(200,{"id":"bad-arguments","model":"startup-fixture","choices":[
+                    {"index":0,"delta":{"role":"assistant","tool_calls":[invalid]},"finish_reason":"tool_calls"}]},True)
+            if body["messages"][-1]["content"]!="Queued follow-up":
+                key=self.headers.get("Idempotency-Key")
+                if not key or key in cls.refused_keys:
+                    return self.raw(409,{"error":{"code":"request_already_exists"}})
+                cls.refused_keys.add(key)
+                cls.request_times.append(time.monotonic())
+                if cls.refused_input is None:
+                    cls.refused_input=body["messages"]
+                assert cls.refused_input==body["messages"]
+                assert "invalid JSON arguments" in cls.refused_input[-1]["content"]
+                if cls.provider_quota!="recover" or cls.calls==3:
+                    hint={"recover":1,"long":61}.get(cls.provider_quota)
+                    return self.raw(429,{"error":{"code":"upstream_quota_exceeded"}},retry_after=hint)
         if cls.request_quota:
             cls.request_times.append(time.monotonic())
             if 2<=cls.calls<=len(cls.windows)+1:
@@ -72,7 +94,8 @@ class RecoveryService(Service):
             delta={"role":"assistant","tool_calls":[{"index":0,"id":"fixture-ls","type":"function",
                    "function":{"name":"ls","arguments":'{"path":"."}'}}]}
         else:
-            if not cls.request_quota and not cls.stream_failure and not cls.ledger_fault and self.headers.get("Authorization")!="Bearer fresh-fixture-token":
+            if not (cls.provider_quota or cls.request_quota or cls.stream_failure or cls.ledger_fault) and (
+                    self.headers.get("Authorization")!="Bearer fresh-fixture-token"):
                 return self.raw(401,{"error":{"code":"invalid_token","message":"Fixture bearer expired"}})
             count=sum(m.get("role")=="tool" for m in body["messages"])
             assert count==1,"A completed tool must not be replayed during authentication recovery"
@@ -163,6 +186,7 @@ def main():
     parser.add_argument("--storage-fault",action="store_true")
     parser.add_argument("--storage-cancel",action="store_true")
     parser.add_argument("--request-quota",action="store_true")
+    parser.add_argument("--provider-quota",choices=("recover","exhaust","stop","long"))
     parser.add_argument("--drops", type=int)
     parser.add_argument("--stream-failure",choices=("network","timeout","eof","stop","early","empty","thought","thought-length","cut","overload","output","malformed","repeat"))
     parser.add_argument("--retries",type=int,default=10)
@@ -174,6 +198,9 @@ def main():
     RecoveryService.profile_unavailable=args.relogin
     RecoveryService.relogin=args.relogin
     RecoveryService.request_quota=args.request_quota
+    RecoveryService.provider_quota=args.provider_quota
+    RecoveryService.refused_keys=set()
+    RecoveryService.refused_input=None
     RecoveryService.ledger_fault=args.ledger_fault
     RecoveryService.stream_failure=args.stream_failure
     RecoveryService.stream_drops=args.drops or (2 if args.stream_failure=="network" and args.retries>1 else 1)
@@ -221,6 +248,8 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
             defaults.write_text(json.dumps(settings),encoding='utf-8')
             unity=site/'generated/mdo_unity.c'
             recovery_wait='#define MDO_RECOVERY_WAIT_MS 150u\n' if args.request_quota or args.stream_failure or args.ledger_fault else ''
+            if args.provider_quota in ("exhaust","recover"):
+                recovery_wait+='#define MDO_PROVIDER_QUOTA_RETRY_MS 350u\n'
             if args.stream_failure=='stop' or args.ledger_fault=='stop':recovery_wait='#define MDO_RECOVERY_WAIT_MS 300000u\n'
             unity.write_text(recovery_wait+f'#define MDO_ACCOUNT_SERVICE_ORIGIN "http://127.0.0.1:{server.server_port}"\n'
                 '#define MDO_ACCOUNT_REFRESH_RETRY_BASE_MS 10u\n'+unity.read_text(encoding='utf-8'),encoding='utf-8')
@@ -240,7 +269,10 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 done=until(lambda:(r if (r:=call('GET','/runs/'+operation['id']))['terminal'] else None))
                 if not success:return done
                 assert done['state']=='succeeded',done
-                if args.stream_failure!='timeout':assert not call('GET',path+'/recovery')['resume_required']
+                # A queued follow-up owns the session as soon as the resumed
+                # run succeeds. Check recovery after that queue drains.
+                if args.stream_failure!='timeout' and not args.provider_quota:
+                    assert not call('GET',path+'/recovery')['resume_required']
                 return done
 
             log=base/'native.log'
@@ -353,6 +385,57 @@ static bool ProbeEventWrite(xfile F,const char* J,size_t S){
                 if delivered or correcting:assert restarts==retries,(restarts,retries)
                 assert done['turn_retries']==retries,(done['turn_retries'],retries)
                 print('PASS',mode,done['state'],'requests',RecoveryService.calls,'tool once, retries',retries)
+                return
+            if args.provider_quota:
+                mode=args.provider_quota
+                call('POST',path+'/queue',{'id':'e'*32,'text':'Queued follow-up','first':False,'managed':True},201)
+                RecoveryService.advance.set()
+                def current():return call('GET','/runs/'+run['id'])
+                if args.retries and mode in ('recover','stop'):
+                    live=until(lambda:(r if (r:=current())['terminal'] or
+                               r['execution_state']=='waiting_quota_reset' else None))
+                    assert not live['terminal'],(live['state'],live.get('recovery_reason'))
+                    assert not call('GET',path+'/queue')['paused']
+                    if mode=='stop':call('DELETE','/runs/'+run['id'])
+                # Even with the reduced quota floor, xwork's ordinary
+                # exponential backoff grows to 3.2s per retry.
+                retries={"recover":min(1,args.retries),"exhaust":args.retries,"stop":0,"long":0}[mode]
+                done=until(lambda:(r if (r:=current())['terminal'] else None),timeout=15+4*retries)
+                assert done['turn_retries']==retries and done['turn_argument_corrections']==1,done
+                assert not done['turn_retry_at'] and not done['turn_auto_resumes'] and not done['turn_stream_retries']
+                if mode=='recover' and retries:
+                    assert done['state']=='succeeded',done
+                    until(lambda:RecoveryService.calls==5 and all(r['terminal'] for r in call('GET','/runs')['items']))
+                    queued=call('GET',path+'/queue')
+                    assert not queued['paused'] and not queued['items']
+                elif mode=='stop' and args.retries:
+                    assert done['state']=='cancelled' and RecoveryService.calls==3
+                else:
+                    assert done['state']=='failed' and done['resume_required'] and done['recovery_reason']=='service_quota_exceeded',done
+                    assert done['recovery_action']=='check_allowance' and RecoveryService.calls==3+retries
+                    until(lambda:call('GET',path+'/queue')['paused'])
+                    assert len(call('GET',path+'/queue')['items'])==1
+                events=session_events(port,'/api/v1'+path)
+                assert sum(e['kind']=='tool_done' for e in events)==1
+                waits=[e for e in events if e['kind']=='model_retry' and e.get('model_retry_after_ms')]
+                assert len(waits)==(1 if mode=='stop' and args.retries else retries)
+                delay={"stop":60000,"recover":1000,"exhaust":350,"long":0}[mode]
+                assert all(e['model_wait_kind']=='waiting_quota_reset' and
+                    e['model_error_kind']=='service_quota_exceeded' and
+                    e['model_retry_after_ms']==max(delay,100<<min(i,5)) for i,e in enumerate(waits))
+                times=RecoveryService.request_times
+                assert len(times)==retries+1 and all(b-a>=e['model_retry_after_ms']/1000-.01
+                    for a,b,e in zip(times,times[1:],waits)),times
+                if mode=='exhaust':
+                    RecoveryService.provider_quota='recover'
+                    resumed=resume_once()
+                    assert resumed['turn_retries']==retries and resumed['turn_argument_corrections']==1
+                    until(lambda:RecoveryService.calls==5+retries and not call('GET',path+'/queue')['items']
+                          and all(r['terminal'] for r in call('GET','/runs')['items']))
+                    assert not call('GET',path+'/queue')['paused']
+                    assert not call('GET',path+'/recovery')['resume_required']
+                    assert sum(e['kind']=='tool_done' for e in session_events(port,'/api/v1'+path))==1
+                print('PASS upstream quota',mode,'budget',args.retries,'retries',retries,'one tool and one correction')
                 return
             if args.request_quota:
                 RecoveryService.advance.set()

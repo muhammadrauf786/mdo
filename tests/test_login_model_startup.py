@@ -117,8 +117,8 @@ class Service(BaseHTTPRequestHandler):
             self.reply({}, 503)
 
 
-def until(probe):
-    deadline = time.monotonic() + 15
+def until(probe, timeout=15):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = probe()
         if result:

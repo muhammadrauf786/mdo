@@ -32,6 +32,10 @@ test("final model errors use the UI language and preserve unknown explanations",
       }
       assert.equal(modelRetryCopy({ waitKind: "waiting_stream", retryWaiting: true, attempts: 1 }).title,
         translations["recovery.waiting.stream"]);
+      const quota = modelRetryCopy({ waitKind: "waiting_quota_reset", errorKind: "service_quota_exceeded",
+        httpStatus: 429, retryWaiting: true, retryAt: 60000, attempts: 1 }, 0);
+      assert.equal(quota.title, translations["recovery.waiting.quotaReset"] + " (429)");
+      assert.equal(quota.detail, translations["model.retry.waiting"].replace("{attempts}", "1").replace("{seconds}", "60"));
       const malformed = eventsToTimeline([events[0], { ...events[1], model_error_kind: "invalid_tool_arguments" }])
         .find(i => i.kind === "error");
       assert.equal(malformed.text, translations["model.error.invalid_tool_arguments"]);

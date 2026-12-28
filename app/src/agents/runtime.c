@@ -238,6 +238,7 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         if (Event->sFinishReason && !strcmp(Event->sFinishReason,"reacquire")) Wait="waiting_account";
         else if (Event->sFinishReason && !strcmp(Event->sFinishReason,"stream_restart")) Wait="waiting_stream";
         else if (!strcmp(Code,"minute_request_limit")) Wait="waiting_request_limit";
+        else if (!strcmp(Code,"service_quota_exceeded")) Wait="waiting_quota_reset";
         else if (Event->uHttpStatus==429 || !strcmp(Code,"rate_limited") || !strcmp(Code,"upstream_rate_limited")) Wait="waiting_rate_limit";
         else if (!strcmp(Code,"invalid_response")) Wait="waiting_response";
         else if (!strcmp(Code,"waiting_context")) Wait="waiting_context";

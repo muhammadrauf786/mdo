@@ -146,6 +146,32 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
         Lease->Provider.OnFailure(Lease->Provider.pLease,Error,Exchanged,Failure);
         if (Failure->eMode==XWORK_MODEL_RETRY_DENY) return;
     }
+    /* The managed gateway records an upstream HTTP refusal under the
+     * original key. A repeat with that key would return 409. Only a typed
+     * refusal before delivery can start a new request here. Never rotate
+     * on an interrupted upload or on a gateway admission limit. */
+    bool Quota=!strcmp(Kind,"service_quota_exceeded");
+    if (Lease->Online && Exchanged && Error->iHttpStatus==429 &&
+        (Quota || !strcmp(Kind,"upstream_rate_limited"))) {
+        MdoAgentOwner* Owner=Lease->Owner;
+        uint32 Limit=MdoRecoveryRetryLimit();
+        xrtMutexLock(Owner->InstanceLock);
+        bool Available=MdoTurnCanRetry(&Owner->Turn,Limit) &&
+            (!Owner->TaskCallLimit || Owner->TaskCalls<Owner->TaskCallLimit);
+        xrtMutexUnlock(Owner->InstanceLock);
+        if (!Available || Error->tDiagnostics.bModelDataDelivered ||
+            !Error->tDiagnostics.bIdempotencyKeyPresent ||
+            Failure->eMode!=XWORK_MODEL_RETRY_DEFAULT ||
+            !Owner->OnlineBinding.Release || xrtCancelRequested(Owner->OnlineBinding.Pin.Cancel)) {
+            Failure->eMode=XWORK_MODEL_RETRY_DENY;
+            return;
+        }
+        if (Quota && Failure->uMinimumDelayMs<MDO_PROVIDER_QUOTA_RETRY_MS)
+            Failure->uMinimumDelayMs=MDO_PROVIDER_QUOTA_RETRY_MS;
+        if (Lease->Root) Owner->RootRequestId[0]=0;
+        else if (Lease->Instance) Lease->Instance->ModelRequestId[0]=0;
+        return; /* xwork waits, then admission reserves one ordinary retry. */
+    }
     if (Error->eCode==XLLM_ERROR_TOOL_ARGUMENTS) {
         /* Only xllm can certify a complete generation rejected before hooks.
          * Never infer this from provider prose or an ordinary parse error. */
