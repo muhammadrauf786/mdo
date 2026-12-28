@@ -9,7 +9,7 @@
 #undef ServiceUnit
 
 typedef struct RecoveryProbe {
-    unsigned waits, reconnects, restarts;
+    unsigned waits, reconnects, streamReconnects, restarts;
     bool cancelWait, cancelCorrection;
     uint64 until;
     bool early;
@@ -34,6 +34,8 @@ static bool FixtureObserve(void *data, const xwork_event *event)
         if (probe->cancelWait) xrtCancelRequest(probe->cancel);
     } else {
         ++probe->reconnects;
+        if (event->sFinishReason && !strcmp(event->sFinishReason,"waiting_stream"))
+            ++probe->streamReconnects;
         if (!probe->until || MdoMonotonicUs()+10000u<probe->until) probe->early=true;
     }
     return true;
@@ -68,13 +70,15 @@ static bool FixtureAttempt(cstr name,cstr model,uint64 deadline,bool cancelWait,
     cstr actual=MdoModelErrorKind(&error.tModelError);
     bool ok=status==expected && (!kind||!strcmp(actual,kind)) && !result.uToolCalls &&
         result.uModelCalls==calls && probe.waits==waits && probe.reconnects==waits-(cancelWait?1u:0u) &&
-        result.uModelRetries==probe.reconnects+corrections && !probe.early &&
+        probe.streamReconnects==(!strcmp(name,"mixed")?1u:0u) &&
+        result.uStreamRetries==probe.streamReconnects &&
+        result.uModelRetries==probe.reconnects-probe.streamReconnects+corrections && !probe.early &&
         (strncmp(name,"invalid-",8) || probe.restarts==1u) &&
         (!xllmSessionPendingToolCallCount(session->Owner->LlmSession)) &&
         (status!=XWORK_RESULT_OK || (result.sFinalText && !strcmp(result.sFinalText,"fixture ok")));
-    printf("case=%s ok=%d status=%d kind=%s calls=%llu waits=%u reconnects=%u retries=%llu early=%u\n",
+    printf("case=%s ok=%d status=%d kind=%s calls=%llu waits=%u reconnects=%u retries=%llu stream=%llu early=%u\n",
         name,ok,status,actual,(unsigned long long)result.uModelCalls,probe.waits,probe.reconnects,
-        (unsigned long long)result.uModelRetries,probe.early);
+        (unsigned long long)result.uModelRetries,(unsigned long long)result.uStreamRetries,probe.early);
     xworkRunResultUnit(&result);
     MdoAgentRunDestroy(run);
     MdoAgentSessionRelease(session);

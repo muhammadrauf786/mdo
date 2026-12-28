@@ -74,7 +74,8 @@ void ServiceInit(XS_HostInfo* host)
     uint64 now=MdoMonotonicUs();
     ok=ok && MdoModelsCooldown(7,model,now,0)>now &&
         !MdoModelsCooldown(8,model,now,0) && !MdoModelsCooldown(7,"other",now,0);
-    ok=FixtureAttempt("short",model,MdoDeadlineAfterUs(350000u),false,
+    /* Leave enough time to start the session, still well below cooldown. */
+    ok=FixtureAttempt("short",model,MdoDeadlineAfterUs(1300000u),false,
         XWORK_RESULT_ERROR,"rate_limited",0,0,0)&&ok;
     RUN("cooled",XWORK_RESULT_OK,"unknown",1,1);
     #undef RUN
@@ -126,7 +127,7 @@ class Endpoint(BaseHTTPRequestHandler):
             data=("data: "+json.dumps(chunk)+"\n\n"+("" if partial else "data: [DONE]\n\n")).encode()
         self.send_response(status)
         if name in ("quota-hint","upstream-delay","stop"):
-            self.send_header("Retry-After-Ms","1100" if name=="stop" else "250")
+            self.send_header("Retry-After-Ms","2500" if name=="stop" else "250")
         self.send_header("Content-Length",str(len(data)))
         self.send_header("Content-Type",mime)
         self.end_headers()
@@ -153,7 +154,7 @@ def main():
         try:
             output=run_probe(args.host.resolve(),site,base/"home",dict(
                 POLICY_ORIGIN=f"http://127.0.0.1:{server.server_port}",POLICY_CATALOG=json.dumps(catalog)),
-                timeout_seconds=25)
+                timeout_seconds=35)
         finally:
             server.shutdown()
         assert "policy_passed=1" in output,output[-2200:]
@@ -162,7 +163,7 @@ def main():
         assert server.calls==counts,server.calls
         times=server.times
         assert times["upstream-delay"][1]-times["upstream-delay"][0]>=.24
-        assert times["cooled"][0]-times["stop"][0]>=1.09
+        assert times["cooled"][0]-times["stop"][0]>=2.49
         print("PASS online retry budget, quota refusal, credential and stream recovery, cooldown isolation, cancellation and deadline")
 
 
