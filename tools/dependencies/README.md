@@ -1,11 +1,15 @@
 # mdo 的 XS 依赖基线
 
-## 当前基线，2026-12-26
+## 当前基线，2026-12-28
 
 以 [deps.lock](../../deps.lock) 为准。构建工具校验 XRT 提交、XS 主线、
 紧凑宿主、增量包及三库生产树。可在相邻 xserver 仓库运行
 `git bundle verify <增量包绝对路径>` 核对构建机是否包含前置提交。
 
+- XS 主线 `044bd719` 对应 XRT `72e8f7e8`，紧凑宿主为 `1e2b9e1df128`。
+  已用仅含上一版主线 `108d11c4` 及其历史的仓库恢复增量包并验证空缓存构建准备。
+  重载时，XS 先编译全部候选脚本，再创建服务实例并绑定端口。紧凑宿主在编译前
+  为每个候选创建 Application VFS 快照，成功后移交给新实例，失败时由重载计划释放。
 - XS 主线通过 `tools/sync_xrt.py` 接收模块化源码和 TCC 符号。紧凑宿主通过
   XRT 的 `tools/export_agent_libraries.py` 导出同一提交的三个库。
   应用 `xs-host.patch` 前后均检查生产源码哈希。该补丁仅用于平台、传输和宿主适配。
@@ -30,7 +34,8 @@
    `python tools/build_mdo.py --edition server`。Windows GUI 构建的宿主和回执位于
    `.build/host/`，将验证过的 `xs.exe` 和 `xsw.exe` 一起复制到项目根目录。
    修改原生平台文件时使用 `tools/native/update_sdk_overlay.py`，不要复制或修补三个库的实现。
-5. 用新宿主运行 `tests/test_context_usage_runtime.py`、`tests/test_io_reliability_runtime.py`、
+5. 用新宿主运行 `tests/test_compact_host_runtime.py`、`tests/test_context_usage_runtime.py`、
+   `tests/test_io_reliability_runtime.py`、`tests/test_rudp_transport.py`、
    `tests/test_full_access_file_tools.py` 和 `tests/test_mcp_reliability_runtime.py`，
    参数为 `--host .build/host/xs.exe`。压缩用例覆盖 1,024 轮跨轮复用 ID 的并行调用、
    倒序结果和再次缩小摘要前缀。用 `tests/test_memory_read_recovery_packed.py --packed mdo-server.exe`

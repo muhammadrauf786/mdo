@@ -10,12 +10,16 @@ xrt，也不再把与平台无关的 TCC CRT 或未使用的 Windows COM/数据�
 同一个声明闭包。Windows 的 xs、xsw 和打包后的 mdo 都使用 `assets/branding/mdo.ico`。
 
 ```powershell
-python tools/build_mdo.py
-# 指定匹配 deps.lock 的 xs checkout 也可以：
-python tools/build_mdo.py --xserver-root D:/GIT/xserver-mdo-refactor
+python tools/build_mdo.py --edition gui
+python tools/build_mdo.py --edition server
 # 完整低层 SDK 的开发构建：
 python tools/build_mdo.py --full-host
 ```
+
+将 XS 主线仓库放在 mdo 的同级目录 `xserver`，例如 `D:/GIT/xserver`。
+默认构建按 `deps.lock` 从已验证的 SDK 缓存或增量包恢复紧凑宿主。
+`--xserver-root` 只接受锁定的紧凑提交或对应的 SDK 导出。更新主线和依赖锁的步骤见
+[XS 依赖维护说明](../tools/dependencies/README.md)。
 
 Android 继续使用 `docs/android.md` 的构建命令；同样默认启用精简 profile，
 可加 `--full-host`。编译器具备 LTO 时自动启用；例如没有 LTO 的 w64devkit
@@ -35,6 +39,25 @@ API 不需要更改。不要通过定义 `XRT_MODULE_ALL` 绕过 profile。
 
 测试原则：真实打包启动、TCC 编译/插件加载、HTTP/TLS、配置和会话 API、图片
 与 Android 原生入口有界回归。不运行压力或高负载测试。
+
+## 2026-12-28 Windows 裁剪验证
+
+XS 主线 `044bd719`、紧凑宿主 `1e2b9e1df128`、XRT `72e8f7e8`。此前 XRUDP 的
+`feature_macro` 将 `XRT_MODULE_ALL` 传给了整个宿主和 TCC。宿主补丁移除此项
+及 xoauth2 的全量编译宏，并为 xllm 编译单元指定 `XRT_MODULE_FUTURE_BRIDGE`。
+精简构建若再次收到 `XRT_MODULE_ALL` 会在编译时报错。
+
+在相同 XS 提交、Windows GCC 和八个扩展下，修正前后的桌面宿主对比如下。
+
+| 指标 | 修正前 | 修正后 |
+|---|---:|---:|
+| xs.exe 或 xsw.exe 字节数 | 5,134,336 | 4,621,312 |
+| XRT 与 HTTP 公开符号数 | 3,788 | 2,689 |
+| 内嵌 TCC SDK 文件数（共 411 个候选） | 282 | 282 |
+
+本次使用 `-Os` 和链接器函数垃圾回收。Windows 桌面版、服务版均通过打包恢复测试。
+`python tests/test_compact_host_runtime.py --host .build/host/xs.exe` 验证 TCC 宏、
+应用头文件重载、错误回滚和修正后再次重载。Linux 和 Android 未在本次验证范围内。
 
 ## 2026-10-05 构建结果
 

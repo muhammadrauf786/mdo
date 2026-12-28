@@ -1,4 +1,4 @@
-# Compact XS base a38c6c05dba4d7b330cd619d725afa80636cdca8
+# Compact XS base 1e2b9e1df1287ad56cda647144c840eee57dda94
 diff --git a/android/native/MdoBrowserCdpJni.inc.c b/android/native/MdoBrowserCdpJni.inc.c
 new file mode 100644
 index 0000000..fadc95a
@@ -1129,10 +1129,10 @@ index f6c00f3..da7df68 100644
  #include "src/xoauth2_flow.c"
  #include "src/xoauth2_http.c"
 diff --git a/lib/xrt.h b/lib/xrt.h
-index 735b45d..a4fa91d 100644
+index b43844e..691dcbb 100644
 --- a/lib/xrt.h
 +++ b/lib/xrt.h
-@@ -66581,6 +66581,7 @@
+@@ -66627,6 +66627,7 @@ struct xprocess {
  		DWORD Id;
  	#else
  		pid_t Id;
@@ -1140,7 +1140,7 @@ index 735b45d..a4fa91d 100644
  		int Stdin;
  		int Stdout;
  		int Stderr;
-@@ -330523,6 +330524,9 @@
+@@ -329830,6 +329831,9 @@ static bool __xrtProcessStop(
  		if ( Stop == XPROCESS_STOP_KILL_TREE && pProcess->Job != NULL ) {
  			return pProc(pProcess);
  		}
@@ -1150,7 +1150,7 @@ index 735b45d..a4fa91d 100644
  #endif
  		return true;
  	}
-@@ -331853,7 +331857,8 @@
+@@ -331160,7 +331164,8 @@ bool __xrtProcessTerminalSpawnWindows(
  			);
  			goto cleanup;
  		}
@@ -1160,7 +1160,7 @@ index 735b45d..a4fa91d 100644
  	}
  	if ( !CreateProcessW(
  		sProgram,
-@@ -333904,12 +333909,20 @@
+@@ -333211,12 +333216,20 @@ bool __xrtProcessPlatformWait(
  	xprocessstatus* pStatus
  )
  {
@@ -1185,7 +1185,7 @@ index 735b45d..a4fa91d 100644
  	if ( iResult < 0 ) {
  		int iError = errno;
  
-@@ -334197,6 +334210,12 @@
+@@ -333504,6 +333517,12 @@ bool __xrtProcessPlatformClose(
  /* 释放全部 POSIX 父端 fd。 */
  void __xrtProcessPlatformUnit(xprocess* pProcess)
  {
@@ -1198,7 +1198,7 @@ index 735b45d..a4fa91d 100644
  	__xrtProcessFdClose(&pProcess->Stdin);
  	__xrtProcessFdClose(&pProcess->Stdout);
  	__xrtProcessFdClose(&pProcess->Stderr);
-@@ -335451,6 +335470,10 @@
+@@ -334758,6 +334777,10 @@ XRT_API bool xrtProcessRun(
  			__xrtProcessRunFail(&State, xrtTakeError());
  		}
  	}
@@ -1209,6 +1209,18 @@ index 735b45d..a4fa91d 100644
  	if ( !__xrtProcessRunThreadsJoin(&State) ) {
  		__xrtProcessRunFail(&State, xrtTakeError());
  	}
+--- a/main.c
++++ b/main.c
+@@ -24,6 +24,9 @@
+ #if defined(XS_USE_XWORK)
+ #include "lib/xwork/xwork-xrt-roots.h"
+ #include "lib/xhttp/include/xhttp/features.h"
++#endif
++#if defined(XS_BUILD_PROFILE) && defined(XRT_MODULE_ALL)
++#error "An extension selected full XRT in a compact XS build"
+ #endif
+ #define XRT_IMPLEMENTATION
+ #include "lib/xrt.h"
 diff --git a/src/core/api.h b/src/core/api.h
 index dad7487..34903d0 100644
 --- a/src/core/api.h
@@ -1722,10 +1734,10 @@ index 0000000..b748dd5
 +}
 +#endif
 diff --git a/src/protocol/http.h b/src/protocol/http.h
-index 33e4e30..1ff9fd2 100644
+index 4e1bad7..879657a 100644
 --- a/src/protocol/http.h
 +++ b/src/protocol/http.h
-@@ -657,6 +657,7 @@
+@@ -658,6 +658,7 @@ static const char* XS_HttpMime(const char* sName)
  	static const struct { const char* sExt; const char* sMime; } arrMime[] = {
  		{ ".html", "text/html; charset=utf-8" }, { ".htm", "text/html; charset=utf-8" },
  		{ ".css", "text/css; charset=utf-8" }, { ".js", "text/javascript; charset=utf-8" },
@@ -6048,7 +6060,19 @@ index 9d3a5cb..e6b4748 100644
 +}
 --- a/tools/extensions.json
 +++ b/tools/extensions.json
-@@ -664,6 +664,64 @@
+@@ -39,7 +39,10 @@
+   },
+   "sources": [
+    {
+-    "path": "lib/xllm/xllm.c"
++    "path": "lib/xllm/xllm.c",
++    "defines": [
++     "XRT_MODULE_FUTURE_BRIDGE"
++    ]
+    }
+   ],
+   "symbols": "src/script/import_xllm.inc",
+@@ -664,6 +667,64 @@
       "-include",
       "lib/xhttp/include/xhttp/features.h"
      ]
@@ -6113,7 +6137,7 @@ index 9d3a5cb..e6b4748 100644
     }
    ],
    "symbols": "src/script/import_xwork.inc",
-@@ -676,7 +734,9 @@
+@@ -676,7 +737,9 @@
     "XHTTP_FEATURE_HTTP_CLIENT_EASY_FUTURE",
     "XHTTP_FEATURE_HTTP_CLIENT_FUTURE",
     "XHTTP_FEATURE_HTTP_CLIENT_HTTPS",
@@ -6123,3 +6147,21 @@ index 9d3a5cb..e6b4748 100644
     "XHTTP_FEATURE_HTTP_CLIENT_REDIRECT",
     "XHTTP_FEATURE_HTTP_CLIENT_REQUEST",
     "XHTTP_FEATURE_HTTP_CLIENT_RESPONSE",
+@@ -1384,9 +1447,6 @@
+   "sources": [
+    {
+     "path": "lib/xoauth2/xoauth2.c",
+-    "defines": [
+-     "XRT_MODULE_ALL"
+-    ],
+     "flags": [
+      "-Ilib/xrtshim"
+     ]
+@@ -1882,7 +1942,6 @@
+    }
+   ],
+   "feature_macro": [
+-   "XRT_MODULE_ALL",
+    "XRUDP_MODULE_ALL",
+    "XRUDP_FEATURE_RUDP_ACK",
+    "XRUDP_FEATURE_RUDP_CONGESTION",

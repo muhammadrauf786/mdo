@@ -3830,8 +3830,10 @@ def run_probe(host: Path) -> None:
                     "recovery_token": recovery["recovery_token"],
                     "decisions": [
                         {"tool_call_id": "recovery-edit-call",
+                         "execution_id": pending["execution_id"],
                          "action": "retry"},
                         {"tool_call_id": "recovery-edit-call",
+                         "execution_id": pending["execution_id"],
                          "action": "record_uncertain"},
                     ],
                 }).encode()
@@ -3845,6 +3847,7 @@ def run_probe(host: Path) -> None:
                     "recovery_token": "0" * 64,
                     "decisions": [{
                         "tool_call_id": "recovery-edit-call",
+                        "execution_id": pending["execution_id"],
                         "action": "record_uncertain",
                     }],
                 }).encode()
@@ -3864,6 +3867,7 @@ def run_probe(host: Path) -> None:
                     "recovery_token": recovery["recovery_token"],
                     "decisions": [{
                         "tool_call_id": "recovery-edit-call",
+                        "execution_id": recovery["items"][0]["execution_id"],
                         "action": "record_uncertain",
                     }],
                 }).encode()

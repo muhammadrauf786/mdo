@@ -2,18 +2,18 @@
   "schema_version": 1,
   "hash_algorithm": "sha256-path-nul-lf-normalized-content-nul-v1",
   "xrt": {
-    "commit": "0df38e4a2b0d7fc97437a1152dd45ab643a6a818",
+    "commit": "72e8f7e8240267f163b52854fcdde4b0a156385a",
     "version": "2.1.0",
-    "single_header_sha256": "736a4c668cd36fa0ef5ddcab66cd64905ba1cf448341abcd40f5dff1382b4cc6",
+    "single_header_sha256": "995e61735cc1dbe30138cb6fec37273dc65a46b1466b212e04dfca64fe003a94",
     "upstream_fixes": [
       "54c59c14491dcac91e56ba24925d95afafbfdf0f",
       "f0958579699937cdc5cbcf795a2aa86ca0ea2fc3",
       "82762f782b400bb32635296a1f074c364e6f6cef"
     ],
-    "declarations_sha256": "450a0bcce01af2e99c02737d9afd0fc4d77cbe75080c2fa4936fd496c76ec398"
+    "declarations_sha256": "d18945e887af8c9995f23c1e705fb16da4977199576c1f66e5b23762d6aa70e2"
   },
   "xserver": {
-    "commit": "a38c6c05dba4d7b330cd619d725afa80636cdca8",
+    "commit": "1e2b9e1df1287ad56cda647144c840eee57dda94",
     "version": "1.0.0",
     "required_extensions": [
       "xwork",
@@ -29,8 +29,8 @@
         "tree_sha256": "2c454f809f8da1cc08bf9765deb2a2fa7e33c630abd0b1687c19dee2f5da90ee"
       },
       "xrudp": {
-        "source_commit": "0df38e4a2b0d7fc97437a1152dd45ab643a6a818",
-        "snapshot_manifest_sha256": "bb4b24a903dfe1232f9ab397e7a04fb2bd22b477c40df33e5475eb2458555d6f"
+        "source_commit": "72e8f7e8240267f163b52854fcdde4b0a156385a",
+        "snapshot_manifest_sha256": "88e7a8facbafd7d45f92eda76ee91ee36b6be74cbab3f5a70482590d43b4c7d4"
       },
       "xoauth2": {
         "version": "2.0.0",
@@ -43,29 +43,29 @@
       }
     },
     "source_bundle": {
-      "path": "tools/dependencies/xs-compact-a38c6c05dba4.bundle",
-      "ref": "refs/tags/mdo-xs-compact-a38c6c05dba4",
-      "sha256": "1dfde2d70ea6010028f05b3abb827f485e125d434dad0385d8a22ccf15211c75"
+      "path": "tools/dependencies/xs-compact-1e2b9e1df128.bundle",
+      "ref": "refs/tags/mdo-xs-compact-1e2b9e1df128",
+      "sha256": "455a6168ff4131d9b065a88eadccf665c4834173ee44ba4a4edeb6077917d127"
     },
-    "upstream_commit": "108d11c4001dd23e08f1f143e3329b6586c9a8a8"
+    "upstream_commit": "044bd7190ee8734d23be76a5b2d337ceb3212b94"
   },
   "libraries": {
     "xllm": {
       "version": "4.0.0",
-      "source_commit": "0df38e4a2b0d7fc97437a1152dd45ab643a6a818",
+      "source_commit": "72e8f7e8240267f163b52854fcdde4b0a156385a",
       "production_tree_sha256": "890b6ec79ed271f2cb389afb88ad721e09ade7559759b988cd61178519903f8e"
     },
     "xllm-session": {
       "version": "4.0.0",
-      "source_commit": "0df38e4a2b0d7fc97437a1152dd45ab643a6a818",
+      "source_commit": "72e8f7e8240267f163b52854fcdde4b0a156385a",
       "production_tree_sha256": "cecfbdbbd3803a45ae5904187fd97a81ebdf80e9b2e958745e7a5736a875ae3f",
       "persistence_schema_version": 7,
       "abi_version": 7
     },
     "xwork": {
       "version": "4.0.0",
-      "source_commit": "0df38e4a2b0d7fc97437a1152dd45ab643a6a818",
-      "production_tree_sha256": "74c80953bf0e485f3962cfac56b711258dc797754a10b1c22fb8b268e33cb43d",
+      "source_commit": "72e8f7e8240267f163b52854fcdde4b0a156385a",
+      "production_tree_sha256": "6586e3d75b03cea876ee473f9f20ed6290eca73c6d157541a7c413962fbf23e6",
       "abi_version": 25,
       "event_schema_version": 4
     }
@@ -82,10 +82,10 @@
   },
   "sdk_overlay": {
     "path": "tools/dependencies/xs-host.patch",
-    "sha256": "085aa1e0792bc286cf814441b5200e57c16f4c2a5389a5599eeaa2d7c320a75e",
-    "base_commit": "a38c6c05dba4d7b330cd619d725afa80636cdca8",
+    "sha256": "b3bfde34b26578362c574b75f4afb4ec8500ba8dc200c55a110428a198f7013f",
+    "base_commit": "1e2b9e1df1287ad56cda647144c840eee57dda94",
     "purpose": "Native host compatibility for WebView, Android, transport and platform services",
-    "xrt_single_header_sha256": "46c4ecb8c5e767df2cb360b2772d2cc5ea8ed110f3e571a6d95d1334d38f3dd8",
+    "xrt_single_header_sha256": "9c8699c64977aef37cb0ac9da43f654ac945dd660cb9bc3a9ef1a0f135068b15",
     "native_sources": {
       "src/webview/xs_browser.inc.hpp": {
         "path": "tools/native/xs_browser.inc.hpp",
