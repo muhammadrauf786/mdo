@@ -115,6 +115,7 @@ typedef struct MdoModelLease {
     bool Online, Cooling;
     const char* Model;
     const char* CustomProvider;
+    MdoProviderBackoff* ProbeSlot;
     char Identity[65];
     char RequestId[33];
 } MdoModelLease;
@@ -122,7 +123,7 @@ typedef struct MdoModelLease {
 /* Coordinate independent sessions behind the same custom forwarder. A
  * burst of simultaneous refusals is one incident. Stagger the first calls
  * after the server's lower bound, then leave the healthy path unrestricted. */
-static uint64 MdoProviderGate(cstr Provider,uint64 Now,bool Refused,uint32 RetryMs)
+static uint64 MdoProviderGate(cstr Provider,uint64 Now,MdoModelLease* Attempt,uint32 RetryMs)
 {
     uint8 Key[XRT_SHA256_SIZE];
     if (!Provider || !Provider[0] || !g_MdoModels.Lock || !xrtSha256(Provider,strlen(Provider),Key)) return Now;
@@ -134,7 +135,7 @@ static uint64 MdoProviderGate(cstr Provider,uint64 Now,bool Refused,uint32 Retry
         if (E->Expires<=Now) { if (!Slot) Slot=E; continue; }
         if (!memcmp(Key,E->Key,sizeof(Key))) { Slot=E; break; }
     }
-    if (Slot && Refused) {
+    if (Slot && !Attempt) {
         if (Slot->Expires<=Now) {
             memset(Slot,0,sizeof(*Slot));
             memcpy(Slot->Key,Key,sizeof(Key));
@@ -148,13 +149,34 @@ static uint64 MdoProviderGate(cstr Provider,uint64 Now,bool Refused,uint32 Retry
         Ready=Slot->Until;
     } else if (Slot && Slot->Expires>Now) {
         if (Slot->Next>Now) Ready=Slot->Next;
-        else Slot->Next=Now+100000u;
+        else if (Slot->Probe) {
+            /* A long successful stream must not block the entire provider. */
+            Ready=Now+100000u;
+            if (Ready>Slot->Expires) Ready=Slot->Expires;
+        } else {
+            Slot->Probe=Attempt;
+            Attempt->ProbeSlot=Slot;
+        }
     }
     xrtMutexUnlock(g_MdoModels.Lock);
     return Ready;
 }
 
-static bool MdoProviderWait(cstr Provider,xcancel* Cancel,uint64 Deadline,xllm_error* Error)
+static void MdoProviderSettle(MdoModelLease* Attempt,uint64 Now)
+{
+    MdoProviderBackoff* Slot=Attempt->ProbeSlot;
+    if (!Slot || !g_MdoModels.Lock) return;
+    xrtMutexLock(g_MdoModels.Lock);
+    /* The slot can have expired and been reused while the stream ran. */
+    if (Slot->Probe==Attempt) {
+        Slot->Probe=NULL;
+        if (Slot->Next<Now+100000u) Slot->Next=Now+100000u;
+    }
+    Attempt->ProbeSlot=NULL;
+    xrtMutexUnlock(g_MdoModels.Lock);
+}
+
+static bool MdoProviderWait(MdoModelLease* Attempt,xcancel* Cancel,uint64 Deadline,xllm_error* Error)
 {
     /* No authority, provider lease, task slot or lock is held during sleep.
      * Recheck after waking in case a parallel request extended Retry-After. */
@@ -162,7 +184,7 @@ static bool MdoProviderWait(cstr Provider,xcancel* Cancel,uint64 Deadline,xllm_e
     for (;;) {
         if (Cancel && xrtCancelRequested(Cancel)) { Error->eCode=XLLM_ERROR_CANCELLED; return false; }
         uint64 Now=xllmClockUs();
-        uint64 Ready=MdoProviderGate(Provider,Now,false,0);
+        uint64 Ready=MdoProviderGate(Attempt->CustomProvider,Now,Attempt,0);
         if (Deadline && Deadline!=XLLM_DEADLINE_NEVER && Ready>=Deadline) {
             Error->eCode=XLLM_ERROR_TIMEOUT;
             return false;
@@ -193,9 +215,10 @@ static void MdoModelLeaseFailure(void* Data, const xllm_error* Error, bool Excha
 {
     const MdoModelLease* Lease=Data;
     if (Lease->CustomProvider && Exchanged && Error->iHttpStatus==503 &&
-        !Error->tDiagnostics.bModelDataDelivered && !strcmp(MdoModelErrorKind(Error),"service_unavailable")) {
+        !Error->tDiagnostics.bModelDataDelivered && (!strcmp(MdoModelErrorKind(Error),"service_unavailable") ||
+        !strcmp(MdoModelErrorKind(Error),"upstream_rate_limited"))) {
         uint64 Now=xllmClockUs();
-        uint64 Ready=MdoProviderGate(Lease->CustomProvider,Now,true,Error->tDiagnostics.uRetryAfterMs);
+        uint64 Ready=MdoProviderGate(Lease->CustomProvider,Now,NULL,Error->tDiagnostics.uRetryAfterMs);
         Failure->uMinimumDelayMs=(uint32)((Ready-Now+999u)/1000u);
     }
     /* Match the shared member/model admission window. Only xwork waits. */
@@ -287,6 +310,7 @@ static void MdoModelLeaseRelease(void* Data, xllm_result Result,
 {
     MdoModelLease* Lease = Data;
     (void)Result; (void)Usage; (void)EstimatedOutput;
+    if (Lease->ProbeSlot) MdoProviderSettle(Lease,xllmClockUs());
     xllmClientDestroy(Lease->Owned);
     MdoHeadersRelease(&Lease->Headers);
     if (Lease->Local) g_MdoModelsLocal.End(Lease->Local);
@@ -386,7 +410,7 @@ bool MdoModelAcquireRoute(const MdoModelCatalog* Catalog, xllm_client* Borrowed,
         Route->sModel=Lease->Endpoint.Alias;
     } else {
         Lease->CustomProvider=Model->ProviderId;
-        if (!MdoProviderWait(Lease->CustomProvider,Cancel,Deadline,Error)) return false;
+        if (!MdoProviderWait(Lease,Cancel,Deadline,Error)) return false;
         if (!MdoHeadersPrepare(Catalog,Options,Lease->Identity,&Lease->Headers,Error)) return false;
         Route->pHeaders=Lease->Headers.Fields;
         Route->iHeaderCount=Lease->Headers.Count;

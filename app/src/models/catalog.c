@@ -93,6 +93,7 @@ typedef struct MdoModelCooldown {
 typedef struct MdoProviderBackoff {
     uint8 Key[XRT_SHA256_SIZE];
     uint64 Until, Next, Expires;
+    const void* Probe; /* identity only, cleared at release or slot expiry */
     uint32 DelayMs;
 } MdoProviderBackoff;
 

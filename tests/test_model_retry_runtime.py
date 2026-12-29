@@ -64,19 +64,25 @@ void ServiceInit(XS_HostInfo* Host)
     xllm_error Error;xllmErrorInit(&Error);
     /* Check shared cooldown and readmission independently of OS scheduling. */
     uint64 now=xllmClockUs();
-    bool gate=MdoProviderGate("one",now,true,0)==now+200000u &&
-        MdoProviderGate("two",now,false,0)==now &&
-        MdoProviderGate("one",now,true,0)==now+200000u &&
-        MdoProviderGate("one",now+100000u,false,0)==now+200000u &&
-        MdoProviderGate("one",now+200000u,false,0)==now+200000u &&
-        MdoProviderGate("one",now+200000u,false,0)==now+300000u &&
-        MdoProviderGate("one",now+300000u,true,0)==now+700000u &&
-        MdoProviderGate("one",now+300000u,true,1500)==now+1800000u &&
-        MdoProviderGate("one",now+3800000u,true,0)==now+4000000u;
+    MdoModelLease first={.CustomProvider="one"},second={.CustomProvider="one"};
+    bool gate=MdoProviderGate("one",now,NULL,0)==now+200000u &&
+        MdoProviderGate("two",now,&second,0)==now &&
+        MdoProviderGate("one",now,NULL,0)==now+200000u &&
+        MdoProviderGate("one",now+100000u,&second,0)==now+200000u &&
+        MdoProviderGate("one",now+200000u,&first,0)==now+200000u && first.ProbeSlot &&
+        MdoProviderGate("one",now+300000u,&second,0)>now+300000u && !second.ProbeSlot;
+    MdoProviderSettle(&first,now+310000u);
+    gate=gate && MdoProviderGate("one",now+310000u,&second,0)==now+410000u &&
+        MdoProviderGate("one",now+410000u,&second,0)==now+410000u && second.ProbeSlot &&
+        MdoProviderGate("one",now+420000u,NULL,0)==now+820000u &&
+        MdoProviderGate("one",now+420000u,NULL,1500)==now+1920000u &&
+        MdoProviderGate("one",now+3920000u,NULL,0)==now+4120000u;
+    MdoProviderSettle(&second,now+4020000u);
+    gate=gate && MdoProviderGate("one",now+4020000u,&first,0)==now+4120000u;
     xcancel* cancelled=xrtCancelCreate();
     xrtCancelRequest(cancelled);
-    gate=gate && !MdoProviderWait("one",cancelled,XLLM_DEADLINE_NEVER,&Error) &&
-        Error.eCode==XLLM_ERROR_CANCELLED && !MdoProviderWait("one",NULL,now+100000u,&Error) &&
+    gate=gate && !MdoProviderWait(&first,cancelled,XLLM_DEADLINE_NEVER,&Error) &&
+        Error.eCode==XLLM_ERROR_CANCELLED && !MdoProviderWait(&first,NULL,now+100000u,&Error) &&
         Error.eCode==XLLM_ERROR_TIMEOUT;
     xrtCancelDestroy(cancelled);
     printf("provider_gate=%u\n",gate);
