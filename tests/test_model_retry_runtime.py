@@ -66,7 +66,8 @@ void ServiceInit(XS_HostInfo* Host)
         "persistent-budget","reset","unknown-recover","retry-after-grow",
         "empty-recover","thinking-recover","whitespace-recover","empty-exhausted","empty-protected",
         "empty-cancel","empty-reset","budget-expired","budget-stall",
-        "sse-rate","sse-opaque","sse-denied"};
+        "sse-rate","sse-opaque","sse-denied","responses-text","responses-item",
+        "responses-tool","responses-exhausted","responses-quota","responses-auth","responses-opaque"};
     for (unsigned i=0;i<sizeof(Names)/sizeof(Names[0]);++i) {
         cstr name=Names[i];Observer O={0};
         uint64 Started=MdoMonotonicUs(),Attempts=0,Retries=0,Streams=0,Arguments=0,Tools=0;
@@ -92,7 +93,8 @@ void ServiceInit(XS_HostInfo* Host)
         } else {
             xwork_error E={0};
             MdoAgentSessionOptions Opt;MdoAgentSessionOptionsInit(&Opt);
-            Opt.WorkspaceRoot=".";Opt.Protocol=Options.Protocol;Opt.ModelId=Options.ModelId;
+            Opt.WorkspaceRoot=".";Opt.ModelId=Options.ModelId;
+            Opt.Protocol=!strncmp(name,"responses-",10)?MDO_MODEL_PROTOCOL_OPENAI_RESPONSES:Options.Protocol;
             Opt.MaxOutputTokens=128;Opt.PermissionProfile="read-only";Opt.ReasoningEffort="none";
             MdoAgentSession* Session=MdoAgentSessionCreateWithRuntime(MdoBootstrapRuntime(),&Opt,&E);
             if(!Session){printf("client_failed=%s\nprobe_done=1\n",E.sMessage);return;}
@@ -103,8 +105,10 @@ void ServiceInit(XS_HostInfo* Host)
             if(!strcmp(name,"persistent-cancel"))O.CancelAt=2;
             O.CancelCorrection=!strcmp(name,"empty-cancel");
             O.Stop=!strcmp(name,"hook-stop");
-            RunOpt.Deadline=MdoDeadlineAfterUs(!strcmp(name,"deadline")?300000u:
-                !strcmp(name,"budget-expired")?200000u:!strcmp(name,"budget-stall")?500000u:6000000u);
+            /* Allow session admission on a loaded host. The first two budgets
+             * must still expire before Retry-After, the third during POST #2. */
+            RunOpt.Deadline=MdoDeadlineAfterUs(!strcmp(name,"deadline")?1500000u:
+                !strcmp(name,"budget-expired")?1000000u:!strcmp(name,"budget-stall")?2000000u:6000000u);
             MdoAgentRun* Active=MdoAgentRunCreate(Session,&RunOpt,&E);
             xwork_run_result R={0};
             if(Active && MdoAgentRunStart(Active,&E))
@@ -191,12 +195,45 @@ class Model(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        name = next(m['content'] for m in body['messages'] if m['role'] == 'user' and isinstance(m['content'],str) and not m['content'].startswith('<'))
+        if self.path == '/v1/responses':
+            name = next(m['content'] for m in body['input'] if m.get('role') == 'user'
+                        and isinstance(m['content'], str) and m['content'].startswith('responses-'))
+        else:
+            name = next(m['content'] for m in body['messages'] if m['role'] == 'user' and isinstance(m['content'],str) and not m['content'].startswith('<'))
         with self.lock:
             self.requests.setdefault(name, []).append(body)
             self.ids.setdefault(name, []).append(self.headers.get("X-Trace"))
             self.calls[name] += 1
             attempt = self.calls[name]
+        if name.startswith('responses-'):
+            if attempt == 1 or name == 'responses-exhausted':
+                start = dict(type='response.output_text.delta', delta='unfinished draft')
+                failure = dict(type='error', message='fixture failure')
+                if name == 'responses-item':
+                    start = dict(type='response.output_item.added', output_index=0,
+                                 item=dict(type='message', id='msg', content=[]))
+                if name == 'responses-tool':
+                    start = dict(type='response.output_item.added', output_index=0,
+                                 item=dict(type='function_call', id='fn', call_id='draft', name='read',
+                                           arguments='{"path":"unfinished"}'))
+                    failure['error'] = dict(type='server_error')
+                if name == 'responses-quota':
+                    failure['error'] = dict(type='server_error', code='insufficient_quota')
+                if name == 'responses-auth':
+                    failure['error'] = dict(code='invalid_api_key')
+                if name == 'responses-opaque':
+                    failure['code'] = 'unrecognized_rejection'
+                events = [start, failure]
+            else:
+                events = [dict(type='response.output_text.delta', delta='recovered'),
+                          dict(type='response.completed', response=dict(status='completed', output=[]))]
+            raw = ''.join('data: ' + json.dumps(event) + '\n\n' for event in events).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if name.startswith('sse-') and attempt <= 1:
             error = dict(type='rate_limit_error', message='temporary')
             if name == 'sse-opaque':
@@ -231,7 +268,7 @@ class Model(BaseHTTPRequestHandler):
         if name == 'long-recover' and attempt > 1:
             time.sleep(2)
         if name == 'budget-stall' and attempt > 1:
-            time.sleep(1)
+            time.sleep(3)
         if name == 'partial' or (name == 'partial-recover' and attempt == 1):
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
@@ -317,9 +354,9 @@ class Model(BaseHTTPRequestHandler):
         self.send_header('Content-Type', content_type)
         self.send_header('Content-Length', str(len(raw)))
         if name in ('retry-after','retry-after-grow','budget-expired') and attempt == 1:
-            self.send_header('Retry-After-Ms', '1000' if name=='budget-expired' else '80')
+            self.send_header('Retry-After-Ms', '3000' if name=='budget-expired' else '80')
         if name in ('cancel', 'deadline'):
-            self.send_header('Retry-After', '1')
+            self.send_header('Retry-After', '3' if name == 'deadline' else '1')
         self.end_headers()
         self.wfile.write(raw)
 
@@ -347,11 +384,12 @@ def main():
             endpoint = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
             from model_fixture import conversation_catalog
             from test_model_runtime import write_models
-            catalog=conversation_catalog({"MDO_ORNITH_CHAT_COMPLETIONS_URL":endpoint})
+            catalog=conversation_catalog({"MDO_ORNITH_CHAT_COMPLETIONS_URL":endpoint,
+                "MDO_ORNITH_RESPONSES_URL":f'http://127.0.0.1:{server.server_port}/v1/responses'})
             catalog["providers"][0].update(credential={"secret_ref":"env:MDO_TEST_MODEL_KEY"},
                 headers=[{"name":"X-Trace","value":"${request.id}"}])
             write_models(base/'home',catalog)
-            output = run_probe(host, site, base / 'home', timeout_seconds=55.0)
+            output = run_probe(host, site, base / 'home', timeout_seconds=180.0)
 
             assert 'init_failed' not in output and 'client_failed' not in output, output
             expected = {
@@ -374,12 +412,17 @@ def main():
                 'unknown-recover': (-1, 'unknown', 1), 'retry-after-grow': (0, 'unknown', 3),
                 'sse-rate': (0, 'unknown', 2), 'sse-opaque': (-1, 'unknown', 1),
                 'sse-denied': (-1, 'quota_exceeded', 1), 'empty-protected': (0, 'unknown', 1),
+                'responses-text': (0, 'unknown', 2), 'responses-item': (0, 'unknown', 2),
+                'responses-tool': (0, 'unknown', 2), 'responses-exhausted': (-1, 'invalid_response', 3),
+                'responses-quota': (-1, 'quota_exceeded', 1), 'responses-auth': (-1, 'authentication_failed', 1),
+                'responses-opaque': (-1, 'invalid_response', 1),
                 'budget-stall': (-4, 'timeout', 2),
             }
             # xwork admits one fresh correction. A direct xllm lease never does.
             empty = {'empty-recover','thinking-recover','whitespace-recover','empty-reset','empty-exhausted'}
             correction = empty | {'output-recover','output-exhausted','malformed-recover'}
-            streams = {'partial-recover','eof-recover','eof-exhausted'}
+            streams = {'partial-recover','eof-recover','eof-exhausted',
+                       'responses-text','responses-item','responses-tool','responses-exhausted'}
             expected.update({name:(0, 'unknown', 2) for name in empty})
             expected['empty-exhausted'] = (-1, 'empty_response', 2)
             expected['empty-cancel'] = (-2, 'unknown', 1)
@@ -396,6 +439,8 @@ def main():
                 assert (row["result"],row["kind"],row["attempts"])==(result,kind,count), (name,row)
                 assert Model.calls[name]==count and row["tools"]==0, (name,row,Model.calls)
                 assert row["streams"] == (count-1 if name in streams else 0), (name,row)
+                if name.startswith('responses-'):
+                    assert row['restarts'] == row['streams'] == row['waits'], (name,row)
                 assert row["arguments"] == int(name == 'malformed-recover'), (name,row)
                 if name in streams or name == 'malformed-recover':
                     assert row["retries"] == 0, (name,row)
@@ -437,7 +482,7 @@ def main():
             assert rows["persistent-budget"]["waits"]==2 and rows["persistent-cancel"]["waits"]==2
             assert rows["cancel"]["ms"]<1000 and rows["cancel"]["waits"]==1
             assert rows["hook-stop"]["waits"]==1 and rows["long-recover"]["ms"]>=1800
-            assert rows["eof-exhausted"]["restarts"]==2 and rows["budget-stall"]["ms"]>=450
+            assert rows["eof-exhausted"]["restarts"]==2 and rows["budget-stall"]["ms"]>=1950
             for name in ("partial-recover","eof-recover"):
                 assert rows[name]["restarts"]==1 and rows[name]["deltas"]==2
             for kind in ('profile_model_missing', 'profile_protocol_unsupported',

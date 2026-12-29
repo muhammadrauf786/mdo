@@ -125,10 +125,18 @@ const char* MdoModelErrorKind(const xllm_error* Error)
      * Keep typed business errors and HTTP rejections authoritative. */
     if (Error->eCode == XLLM_ERROR_UPSTREAM &&
         (!Error->iHttpStatus || (Error->iHttpStatus >= 200 && Error->iHttpStatus < 300))) {
+        if (MdoModelsCode(Error, "invalid_api_key") || MdoModelsCode(Error, "invalid_token") ||
+            MdoModelsCode(Error, "authentication_error")) return "authentication_failed";
+        if (MdoModelsCode(Error, "permission_error") || MdoModelsCode(Error, "permission_denied"))
+            return "permission_denied";
         if (MdoModelsCode(Error, "rate_limit_error")) return "upstream_rate_limited";
         if (MdoModelsCode(Error, "server_error") || MdoModelsCode(Error, "overloaded_error") ||
             MdoModelsCode(Error, "internal_server_error") || MdoModelsCode(Error, "service_unavailable"))
             return "service_unavailable";
+        /* An unrecognized refusal after delivery is still an incomplete reply
+         * for display. Only a typed draft interruption permits regeneration. */
+        if (Error->tDiagnostics.bModelDataDelivered && Error->tDiagnostics.uResponseStatus >= 200 &&
+            Error->tDiagnostics.uResponseStatus < 300) return "invalid_response";
     }
     if (Error->eCode == XLLM_ERROR_PARSE || Error->eCode == XLLM_ERROR_PROTOCOL ||
         Error->eCode == XLLM_ERROR_INCOMPLETE_RESPONSE)
