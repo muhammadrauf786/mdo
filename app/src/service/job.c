@@ -120,7 +120,11 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         Info.Status == MDO_SESSION_ACTIVE && !strcmp(Info.ModelId,P.Model) && MdoServiceAgentAllowed(&P,Info.AgentId) &&
         !strcmp(Info.AgentId,SdkField(Record,"agent_id") ? SdkField(Record,"agent_id") : "mdo.default") &&
         MdoServiceAgentAvailable(Info.AgentId) && T.Execute==MdoServiceBool(Record,"execute");
-    Work->Storage=!Loaded || (Ok && !MdoServiceSealJob(Id,Record));
+    /* A temporary binding/lease failure happens before a run is reserved.
+     * Keep the restart or timer alive so it can recheck the original grant.
+     * An explicit local takeover is a separate ownership decision. */
+    Work->Storage=!Loaded || (!Ok && Failure.Status==503u) ||
+        (Ok && !MdoServiceSealJob(Id,Record));
     if (Work->Storage) Ok=false;
     if (Ok) {
         memcpy(Work->Id,Id,sizeof(Work->Id));
@@ -133,7 +137,7 @@ bool MdoServiceWorkCheck(const MdoRunStartOptions* O, MdoServiceWork* Work)
         Work->Json=Format && !strcmp(Format,"json_object");
     }
     Work->HistoryChanged=!Ok && !strcmp(Failure.Code,"history_changed");
-    Work->Busy=!Ok && (Failure.Status==503u || !strcmp(Failure.Code,"session_taken_over"));
+    Work->Busy=!Ok && !strcmp(Failure.Code,"session_taken_over");
     MdoServiceEnd(&T);
     xrtValueRelease(Record);
     xrtValueRelease(Final);

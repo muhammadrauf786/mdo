@@ -3,13 +3,27 @@ import argparse
 import threading
 from pathlib import Path
 
-from service_fixture import free_port, isolated
+from service_fixture import free_port, isolated, until
 from test_service_access_runtime import change, provision
 from test_service_runs_runtime import submit, task, finished, cancel
 
 
+def inject_resume_outage(f):
+    # Fail the service binding read before any run can claim the restart.
+    path = f.base / "src/service/job.c"
+    source = path.read_text(encoding="utf-8")
+    anchor = "        MdoServiceFindSession(&T,O->SessionId,&Info,&Failure) &&"
+    assert source.count(anchor) == 1
+    path.write_text(source.replace(anchor, '''        (!O->Resume || !block ||
+            (MdoHomeAtomicWrite("service/resume-observed","1",1,false) &&
+             MdoServiceUnavailable(&Failure))) &&
+''' + anchor).replace("    MdoTurnRecovery Turn;", '''    MdoTurnRecovery Turn;
+    bool block=false;
+    (void)MdoHomeExternalStat("service/block-resume",&block,NULL);'''), encoding="utf-8")
+
+
 def check(host):
-    with isolated(host) as f:
+    with isolated(host, prepare=inject_resume_outage) as f:
         port = free_port()
         _, _, key = provision(f)
         change(f, "configure", enabled=True, port=port)
@@ -29,7 +43,15 @@ def check(host):
             if stop:
                 f.model.release = threading.Event()
                 f.model.hold = True
+            block = f.home / "service/block-resume"
+            if name == "single":
+                block.touch()
+            calls = len(f.model.calls)
             f.start()
+            if name == "single":
+                until((f.home / "service/resume-observed").exists)
+                assert len(f.model.calls) == calls
+                block.unlink()
             if stop:
                 assert f.model.started.wait(5)
                 assert task(port,key,run)["status"] == "running"
@@ -46,7 +68,7 @@ def check(host):
         interrupted("paired", follow=True)
         interrupted("cancel", stop=True)
         assert len(f.model.calls) == 7
-        print("interrupted solo, predecessor, resumed cancellation and replay PASS")
+        print("interrupted solo with temporary binding outage, predecessor, resumed cancellation and replay PASS")
 
 
 if __name__ == "__main__":
