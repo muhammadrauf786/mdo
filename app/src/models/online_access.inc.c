@@ -114,9 +114,74 @@ typedef struct MdoModelLease {
     xllm_client* Owned;
     bool Online, Cooling;
     const char* Model;
+    const char* CustomProvider;
     char Identity[65];
     char RequestId[33];
 } MdoModelLease;
+
+/* Coordinate independent sessions behind the same custom forwarder. A
+ * burst of simultaneous refusals is one incident. Stagger the first calls
+ * after the server's lower bound, then leave the healthy path unrestricted. */
+static uint64 MdoProviderGate(cstr Provider,uint64 Now,bool Refused,uint32 RetryMs)
+{
+    uint8 Key[XRT_SHA256_SIZE];
+    if (!Provider || !Provider[0] || !g_MdoModels.Lock || !xrtSha256(Provider,strlen(Provider),Key)) return Now;
+    uint64 Ready=Now;
+    MdoProviderBackoff* Slot=NULL;
+    xrtMutexLock(g_MdoModels.Lock);
+    for (size_t i=0;i<sizeof(g_MdoModels.Backoff)/sizeof(g_MdoModels.Backoff[0]);++i) {
+        MdoProviderBackoff* E=&g_MdoModels.Backoff[i];
+        if (E->Expires<=Now) { if (!Slot) Slot=E; continue; }
+        if (!memcmp(Key,E->Key,sizeof(Key))) { Slot=E; break; }
+    }
+    if (Slot && Refused) {
+        if (Slot->Expires<=Now) {
+            memset(Slot,0,sizeof(*Slot));
+            memcpy(Slot->Key,Key,sizeof(Key));
+        }
+        if (Now>=Slot->Until)
+            Slot->DelayMs=!Slot->DelayMs ? 200u : Slot->DelayMs>=3200u ? 3200u : 2u*Slot->DelayMs;
+        uint64 Until=Now+(uint64)(RetryMs>Slot->DelayMs?RetryMs:Slot->DelayMs)*1000u;
+        if (Until>Slot->Until) Slot->Until=Until;
+        if (Slot->Next<Slot->Until) Slot->Next=Slot->Until;
+        Slot->Expires=Slot->Until+2000000u;
+        Ready=Slot->Until;
+    } else if (Slot && Slot->Expires>Now) {
+        if (Slot->Next>Now) Ready=Slot->Next;
+        else Slot->Next=Now+100000u;
+    }
+    xrtMutexUnlock(g_MdoModels.Lock);
+    return Ready;
+}
+
+static bool MdoProviderWait(cstr Provider,xcancel* Cancel,uint64 Deadline,xllm_error* Error)
+{
+    /* No authority, provider lease, task slot or lock is held during sleep.
+     * Recheck after waking in case a parallel request extended Retry-After. */
+    const uint64 Stop=xllmClockUs()+60000000u;
+    for (;;) {
+        if (Cancel && xrtCancelRequested(Cancel)) { Error->eCode=XLLM_ERROR_CANCELLED; return false; }
+        uint64 Now=xllmClockUs();
+        uint64 Ready=MdoProviderGate(Provider,Now,false,0);
+        if (Deadline && Deadline!=XLLM_DEADLINE_NEVER && Ready>=Deadline) {
+            Error->eCode=XLLM_ERROR_TIMEOUT;
+            return false;
+        }
+        if (Ready<=Now) return true;
+        if (Ready>Stop) {
+            Error->eCode=XLLM_ERROR_UPSTREAM;
+            Error->iHttpStatus=503;
+            Error->tDiagnostics.uRetryAfterMs=(uint32)((Ready-Now+999u)/1000u);
+            strcpy(Error->sProviderCode,"service_unavailable");
+            return false;
+        }
+        while (Now<Ready) {
+            if (Cancel && xrtCancelRequested(Cancel)) { Error->eCode=XLLM_ERROR_CANCELLED; return false; }
+            xrtSleep(Ready-Now>25000u?25u:(uint32)((Ready-Now+999u)/1000u));
+            Now=xllmClockUs();
+        }
+    }
+}
 
 static uint32 MdoModelLimitDelay(const xllm_error* Error)
 {
@@ -127,6 +192,12 @@ static void MdoModelLeaseFailure(void* Data, const xllm_error* Error, bool Excha
     xwork_model_failure* Failure)
 {
     const MdoModelLease* Lease=Data;
+    if (Lease->CustomProvider && Exchanged && Error->iHttpStatus==503 &&
+        !Error->tDiagnostics.bModelDataDelivered && !strcmp(MdoModelErrorKind(Error),"service_unavailable")) {
+        uint64 Now=xllmClockUs();
+        uint64 Ready=MdoProviderGate(Lease->CustomProvider,Now,true,Error->tDiagnostics.uRetryAfterMs);
+        Failure->uMinimumDelayMs=(uint32)((Ready-Now+999u)/1000u);
+    }
     /* Match the shared member/model admission window. Only xwork waits. */
     if (Lease->Online && Exchanged && MdoModelsRateLimited(MdoModelErrorKind(Error)))
         Failure->uMinimumDelayMs=MdoModelLimitDelay(Error);
@@ -314,6 +385,8 @@ bool MdoModelAcquireRoute(const MdoModelCatalog* Catalog, xllm_client* Borrowed,
         xrtSecureZero(Lease->Endpoint.Key,sizeof(Lease->Endpoint.Key));
         Route->sModel=Lease->Endpoint.Alias;
     } else {
+        Lease->CustomProvider=Model->ProviderId;
+        if (!MdoProviderWait(Lease->CustomProvider,Cancel,Deadline,Error)) return false;
         if (!MdoHeadersPrepare(Catalog,Options,Lease->Identity,&Lease->Headers,Error)) return false;
         Route->pHeaders=Lease->Headers.Fields;
         Route->iHeaderCount=Lease->Headers.Count;

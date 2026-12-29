@@ -62,6 +62,24 @@ void ServiceInit(XS_HostInfo* Host)
     Options.Protocol=MDO_MODEL_PROTOCOL_OPENAI_CHAT_COMPLETIONS;
     Options.ModelId="ornith-1.5-35b";Options.MaxOutputTokens=128;
     xllm_error Error;xllmErrorInit(&Error);
+    /* Check shared cooldown and readmission independently of OS scheduling. */
+    uint64 now=xllmClockUs();
+    bool gate=MdoProviderGate("one",now,true,0)==now+200000u &&
+        MdoProviderGate("two",now,false,0)==now &&
+        MdoProviderGate("one",now,true,0)==now+200000u &&
+        MdoProviderGate("one",now+100000u,false,0)==now+200000u &&
+        MdoProviderGate("one",now+200000u,false,0)==now+200000u &&
+        MdoProviderGate("one",now+200000u,false,0)==now+300000u &&
+        MdoProviderGate("one",now+300000u,true,0)==now+700000u &&
+        MdoProviderGate("one",now+300000u,true,1500)==now+1800000u &&
+        MdoProviderGate("one",now+3800000u,true,0)==now+4000000u;
+    xcancel* cancelled=xrtCancelCreate();
+    xrtCancelRequest(cancelled);
+    gate=gate && !MdoProviderWait("one",cancelled,XLLM_DEADLINE_NEVER,&Error) &&
+        Error.eCode==XLLM_ERROR_CANCELLED && !MdoProviderWait("one",NULL,now+100000u,&Error) &&
+        Error.eCode==XLLM_ERROR_TIMEOUT;
+    xrtCancelDestroy(cancelled);
+    printf("provider_gate=%u\n",gate);
     const char* Names[]={"transient","network","daily","spending","balance","quota",
         "membership","authentication","service-quota","service-config","invalid","persistent-cancel","retry-after",
         "cancel","deadline","partial","hook-stop","partial-recover",
@@ -72,9 +90,12 @@ void ServiceInit(XS_HostInfo* Host)
         "empty-cancel","empty-reset","budget-expired","budget-stall",
         "sse-rate","sse-opaque","sse-denied","responses-text","responses-item",
         "responses-tool","responses-exhausted","responses-quota","responses-auth","responses-opaque",
+        "responses-wrapped","responses-tag-conflict","responses-opaque-quota",
         "chat-overload","chat-refusal","chat-cut","chat-invalid",
         "anthropic-overload","anthropic-quota","anthropic-auth"};
     for (unsigned i=0;i<sizeof(Names)/sizeof(Names[0]);++i) {
+        /* Each independent scenario starts with a fresh provider. */
+        memset(g_MdoModels.Backoff,0,sizeof(g_MdoModels.Backoff));
         cstr name=Names[i];Observer O={0};
         uint64 Started=MdoMonotonicUs(),Attempts=0,Retries=0,Streams=0,Arguments=0,Tools=0;
         int Result=-1;
@@ -270,6 +291,15 @@ class Model(BaseHTTPRequestHandler):
                     failure['error'] = dict(code='invalid_api_key')
                 if name == 'responses-opaque':
                     failure['code'] = 'unrecognized_rejection'
+                if name.startswith(('responses-wrapped', 'responses-tag-conflict', 'responses-opaque-quota')):
+                    start = dict(type='response.output_item.added', output_index=0,
+                                 item=dict(type='message', id='msg', content=[]))
+                    fault = dict(type='api_error', code='server_error')
+                    if name == 'responses-tag-conflict':
+                        fault['type'] = 'authentication_error'
+                    if name == 'responses-opaque-quota':
+                        fault['code'] = 'insufficient_quota'
+                    failure = dict(type='response.failed', response=dict(error=fault))
                 events = [start, failure]
             else:
                 events = [dict(type='response.output_text.delta', delta='recovered'),
@@ -437,9 +467,10 @@ def main():
             catalog["providers"][0].update(credential={"secret_ref":"env:MDO_TEST_MODEL_KEY"},
                 headers=[{"name":"X-Trace","value":"${request.id}"}])
             write_models(base/'home',catalog)
-            output = run_probe(host, site, base / 'home', timeout_seconds=180.0)
+            output = run_probe(host, site, base / 'home', timeout_seconds=360.0)
 
             assert 'init_failed' not in output and 'client_failed' not in output, output
+            assert 'provider_gate=1' in output, output[:1500]
             expected = {
                 'transient': (0, 'unknown', 3), 'network': (-1, 'network', 1),
                 'daily': (-1, 'daily_token_limit', 1), 'balance': (-1, 'insufficient_balance', 1),
@@ -464,6 +495,9 @@ def main():
                 'responses-tool': (0, 'unknown', 2), 'responses-exhausted': (-1, 'invalid_response', 3),
                 'responses-quota': (-1, 'quota_exceeded', 1), 'responses-auth': (-1, 'authentication_failed', 1),
                 'responses-opaque': (-1, 'invalid_response', 1),
+                'responses-wrapped': (0, 'unknown', 2),
+                'responses-tag-conflict': (-1, 'authentication_failed', 1),
+                'responses-opaque-quota': (-1, 'quota_exceeded', 1),
                 'chat-overload': (0, 'unknown', 2), 'chat-refusal': (-1, 'authentication_failed', 1),
                 'chat-cut': (0, 'unknown', 2), 'chat-invalid': (-1, 'invalid_response', 1),
                 'anthropic-overload': (0, 'unknown', 2), 'anthropic-quota': (-1, 'quota_exceeded', 1),
@@ -475,7 +509,7 @@ def main():
             correction = empty | {'output-recover','output-exhausted','malformed-recover'}
             streams = {'partial-recover','eof-recover','eof-exhausted',
                        'chat-overload','chat-cut','anthropic-overload',
-                       'responses-text','responses-item','responses-tool','responses-exhausted'}
+                       'responses-text','responses-item','responses-tool','responses-exhausted','responses-wrapped'}
             expected.update({name:(0, 'unknown', 2) for name in empty})
             expected['empty-exhausted'] = (-1, 'empty_response', 2)
             expected['empty-cancel'] = (-2, 'unknown', 1)
@@ -530,7 +564,7 @@ def main():
                 assert marker not in output,marker
             assert rows["transient"]["first_delay"]==100 and rows["transient"]["last_delay"]==200
             assert rows["retry-after"]["first_delay"]==80 and rows["retry-after"]["ms"]>=80
-            assert rows["retry-after-grow"]["last_delay"]==200 and rows["reset"]["first_delay"]==100
+            assert rows["retry-after-grow"]["last_delay"]==200 and rows["reset"]["first_delay"]==200
             assert all(rows[k]["waits"]==0 for k in ("budget-expired","deadline","daily","sse-denied"))
             assert rows["persistent-budget"]["waits"]==2 and rows["persistent-cancel"]["waits"]==2
             # The stop must interrupt the advertised second of backoff. Exclude

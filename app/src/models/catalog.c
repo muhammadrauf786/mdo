@@ -90,6 +90,12 @@ typedef struct MdoModelCooldown {
     uint8 Key[XRT_SHA256_SIZE];
 } MdoModelCooldown;
 
+typedef struct MdoProviderBackoff {
+    uint8 Key[XRT_SHA256_SIZE];
+    uint64 Until, Next, Expires;
+    uint32 DelayMs;
+} MdoProviderBackoff;
+
 typedef struct MdoModelState {
     xmutex* Lock;
     xmutex* ReloadLock;
@@ -99,6 +105,7 @@ typedef struct MdoModelState {
     bool Initialized;
     xvalue* OnlineCatalog;
     MdoModelCooldown Cooldowns[64];
+    MdoProviderBackoff Backoff[32];
 } MdoModelState;
 
 typedef struct MdoCapabilityName {
