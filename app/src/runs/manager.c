@@ -996,10 +996,16 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         goto unlock_reserve;
     }
     if (Service.Id[0]) {
-        size_t Active = 0u;
+        size_t Active = 0u, InFlight = 0u;
         for (size_t j=0; j<g_MdoRuns.Count; ++j) {
             MdoRunEntry* Other = &g_MdoRuns.Entries[j];
-            if (!Other->Info.Terminal && !strcmp(Other->Service.Application,Service.Application)) ++Active;
+            if (Other->Info.Terminal || !Other->Service.Id[0]) continue;
+            ++InFlight;
+            if (!strcmp(Other->Service.Application,Service.Application)) ++Active;
+        }
+        if (!MdoServiceHasResultSlot(InFlight)) {
+            MdoRunsError(Error, XWORK_ERROR_LIMIT, "service result storage is backlogged");
+            goto unlock_reserve;
         }
         if (Active >= Service.ActiveLimit) {
             MdoRunsError(Error, XWORK_ERROR_LIMIT, "service run active limit was reached");

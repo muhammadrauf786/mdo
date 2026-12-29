@@ -86,7 +86,7 @@ class ServiceFixture:
 
 
 @contextmanager
-def isolated(host, handler=Model, prepare=None):
+def isolated(host, handler=Model, prepare=None, *, idempotent=False):
     (ROOT / ".build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="service-test-", dir=ROOT / ".build") as folder:
         fixture = ServiceFixture(host, Path(folder), handler)
@@ -94,7 +94,8 @@ def isolated(host, handler=Model, prepare=None):
             if prepare:
                 prepare(fixture)
             fixture.start()
-            configure_model(fixture.port, f"http://127.0.0.1:{fixture.server.server_port}/v1")
+            configure_model(fixture.port, f"http://127.0.0.1:{fixture.server.server_port}/v1",
+                            idempotent=idempotent)
             yield fixture
         finally:
             fixture.model.release.set()

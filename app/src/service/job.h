@@ -15,6 +15,7 @@ typedef struct MdoServiceWork {
 bool MdoServiceResultsInit(void);
 void MdoServiceResultsUnit(void);
 void MdoServiceRetryResult(void);
+bool MdoServiceHasResultSlot(size_t InFlight);
 bool MdoServiceJobCompleted(cstr Id, cstr Session);
 bool MdoServiceJobRead(cstr Id, bool Result, xvalue** Record);
 bool MdoServiceJobWrite(cstr Id, bool Result, const xvalue* Record);

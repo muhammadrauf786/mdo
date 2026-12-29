@@ -26,6 +26,15 @@ bool MdoServiceResultsInit(void)
     return g_MdoResults.Lock!=NULL;
 }
 
+/* Each admitted service run can produce one deferred receipt. Finishing
+ * runs remain counted by the run manager through publication, so a race
+ * with the worker can only defer admission for an extra tick. */
+bool MdoServiceHasResultSlot(size_t InFlight)
+{
+    return InFlight<MDO_PENDING_RESULTS &&
+        xrtAtomic32Load(&g_MdoResults.Count,XMEMORY_ACQUIRE)<MDO_PENDING_RESULTS-InFlight;
+}
+
 static void MdoDeferredRelease(MdoDeferredResult* Item)
 {
     if (Item->Text) xrtSecureZero(Item->Text,Item->Bytes);

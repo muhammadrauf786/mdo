@@ -50,6 +50,9 @@ bool MdoServiceSealJob(cstr Id, xvalue* Record)
  * seal it under the same application stripe without waiting for a replay. */
 bool MdoServicePublished(cstr Id)
 {
+    /* Keep the queue entry editable instead of repeatedly claiming it
+     * while every deferred receipt slot is occupied. */
+    if (!MdoServiceHasResultSlot(0u)) return false;
     xvalue* Job=NULL;
     bool Ok=MdoServiceJobRead(Id,false,&Job);
     if (Ok && MdoServiceBool(Job,"staging")) {

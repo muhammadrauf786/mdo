@@ -61,7 +61,7 @@ class Model(BaseHTTPRequestHandler):
 
 
 def configure_model(port: int, endpoint: str, protocol: str = "openai-chat-completions",
-                    *, parallel: bool = False) -> None:
+                    *, parallel: bool = False, idempotent: bool = False) -> None:
     from model_fixture import model_catalog
     status, headers, raw = raw_request(port, "GET", "/api/v1/models/config")
     assert status == 200, raw
@@ -72,6 +72,8 @@ def configure_model(port: int, endpoint: str, protocol: str = "openai-chat-compl
         editable=True, removable=True, endpoints={
             {"openai-chat-completions": "chat_completions", "openai-responses": "responses"}[protocol]: endpoint},
         credential={"secret_ref": "env:MDO_QUEUE_FIXTURE_KEY"})
+    if idempotent:
+        provider["headers"] = [{"name": "Idempotency-Key", "value": "${request.id}"}]
     model = fixture["items"][0]
     model.update(id="queue-fixture", name="Queue fixture", provider="queue-fixture",
         builtin=False, free=False, editable=True, removable=True,
