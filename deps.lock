@@ -2,7 +2,7 @@
   "schema_version": 1,
   "hash_algorithm": "sha256-path-nul-lf-normalized-content-nul-v1",
   "xrt": {
-    "commit": "139cd03e265ff84229d82b78706066670e0b33bf",
+    "commit": "af844274af1fef4cb789ef4f8ffda31d71209b08",
     "version": "2.1.0",
     "single_header_sha256": "995e61735cc1dbe30138cb6fec37273dc65a46b1466b212e04dfca64fe003a94",
     "upstream_fixes": [
@@ -13,7 +13,7 @@
     "declarations_sha256": "d18945e887af8c9995f23c1e705fb16da4977199576c1f66e5b23762d6aa70e2"
   },
   "xserver": {
-    "commit": "fdba185ed656e1489ef4a6ae6aacef1910994f78",
+    "commit": "771cb713bf5a55abd704da8e8becbfd9d6af639e",
     "version": "1.0.0",
     "required_extensions": [
       "xwork",
@@ -29,8 +29,8 @@
         "tree_sha256": "2c454f809f8da1cc08bf9765deb2a2fa7e33c630abd0b1687c19dee2f5da90ee"
       },
       "xrudp": {
-        "source_commit": "139cd03e265ff84229d82b78706066670e0b33bf",
-        "snapshot_manifest_sha256": "02aea49bbb846098c7a8147c087f67e16fc81da359d15e132c815536fe26b632"
+        "source_commit": "af844274af1fef4cb789ef4f8ffda31d71209b08",
+        "snapshot_manifest_sha256": "f80df1d7b19e47a138836c54cedaf6e1fe86c25b2f5dac51a797f16ae158c4be"
       },
       "xoauth2": {
         "version": "2.0.0",
@@ -43,29 +43,29 @@
       }
     },
     "source_bundle": {
-      "path": "tools/dependencies/xs-compact-fdba185ed656.bundle",
-      "ref": "refs/tags/mdo-xs-compact-fdba185ed656",
-      "sha256": "07ff8beebe4eb5b152649d4c1e93d5d41bdaf81db914e6d5744329e0b068b3af"
+      "path": "tools/dependencies/xs-compact-771cb713bf5a.bundle",
+      "ref": "refs/tags/mdo-xs-compact-771cb713bf5a",
+      "sha256": "eac3bf96056d53cc0427a87f3866508ec7773a10082dfff9685b61bbe5c19179"
     },
-    "upstream_commit": "76730d8d5f06bd3eb2c289d26634ed8b05c27366"
+    "upstream_commit": "9298ef78fa77e2a9536bef0b86e2be9c1c0f3169"
   },
   "libraries": {
     "xllm": {
       "version": "4.0.0",
-      "source_commit": "139cd03e265ff84229d82b78706066670e0b33bf",
-      "production_tree_sha256": "8bee6423ac4be0c53672de9160a1a96083d498d4f59c90a14a28f480cb0999c8"
+      "source_commit": "af844274af1fef4cb789ef4f8ffda31d71209b08",
+      "production_tree_sha256": "81f063025ccd17a0daca9f225a219330ba9605a96763b55fd125688d0af01287"
     },
     "xllm-session": {
       "version": "4.0.0",
-      "source_commit": "139cd03e265ff84229d82b78706066670e0b33bf",
+      "source_commit": "af844274af1fef4cb789ef4f8ffda31d71209b08",
       "production_tree_sha256": "cecfbdbbd3803a45ae5904187fd97a81ebdf80e9b2e958745e7a5736a875ae3f",
       "persistence_schema_version": 7,
       "abi_version": 7
     },
     "xwork": {
       "version": "4.0.0",
-      "source_commit": "139cd03e265ff84229d82b78706066670e0b33bf",
-      "production_tree_sha256": "6586e3d75b03cea876ee473f9f20ed6290eca73c6d157541a7c413962fbf23e6",
+      "source_commit": "af844274af1fef4cb789ef4f8ffda31d71209b08",
+      "production_tree_sha256": "fc4524347e765c9582fc4a286330e8550613227eaad378930087bdcf99a7ed28",
       "abi_version": 25,
       "event_schema_version": 4
     }
@@ -82,8 +82,8 @@
   },
   "sdk_overlay": {
     "path": "tools/dependencies/xs-host.patch",
-    "sha256": "ba1fa6557d25480fafc97d38026f6e613a7380603d4b88805a0e65028a506d43",
-    "base_commit": "fdba185ed656e1489ef4a6ae6aacef1910994f78",
+    "sha256": "1ed1d943dd39f2b68fac488f7d7b18d744376e6c8b9c4690a8ae716e1872052b",
+    "base_commit": "771cb713bf5a55abd704da8e8becbfd9d6af639e",
     "purpose": "Native host compatibility for WebView, Android, transport and platform services",
     "xrt_single_header_sha256": "9c8699c64977aef37cb0ac9da43f654ac945dd660cb9bc3a9ef1a0f135068b15",
     "native_sources": {
