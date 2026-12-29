@@ -29,6 +29,7 @@ PROBE = r'''
 typedef struct Observer {
     unsigned Retries, Deltas, CancelAt, FirstDelay, LastDelay, Restarts;
     xcancel* Cancel;
+    uint64 CancelledAt, ReturnedAt;
     bool Stop, CancelCorrection;
 } Observer;
 static bool Observe(void* Data,const xwork_event* Event)
@@ -38,7 +39,10 @@ static bool Observe(void* Data,const xwork_event* Event)
         if (!O->Retries) O->FirstDelay=Event->tDiagnostics.uRetryAfterMs;
         O->LastDelay=Event->tDiagnostics.uRetryAfterMs;
         ++O->Retries;
-        if (O->CancelAt && O->Retries>=O->CancelAt) xrtCancelRequest(O->Cancel);
+        if (O->CancelAt && O->Retries>=O->CancelAt) {
+            O->CancelledAt=MdoMonotonicUs();
+            xrtCancelRequest(O->Cancel);
+        }
         if (O->Stop) return false;
     }
     if (Event->eKind==XWORK_EVENT_MODEL_START && Event->sText &&
@@ -67,7 +71,9 @@ void ServiceInit(XS_HostInfo* Host)
         "empty-recover","thinking-recover","whitespace-recover","empty-exhausted","empty-protected",
         "empty-cancel","empty-reset","budget-expired","budget-stall",
         "sse-rate","sse-opaque","sse-denied","responses-text","responses-item",
-        "responses-tool","responses-exhausted","responses-quota","responses-auth","responses-opaque"};
+        "responses-tool","responses-exhausted","responses-quota","responses-auth","responses-opaque",
+        "chat-overload","chat-refusal","chat-cut","chat-invalid",
+        "anthropic-overload","anthropic-quota","anthropic-auth"};
     for (unsigned i=0;i<sizeof(Names)/sizeof(Names[0]);++i) {
         cstr name=Names[i];Observer O={0};
         uint64 Started=MdoMonotonicUs(),Attempts=0,Retries=0,Streams=0,Arguments=0,Tools=0;
@@ -94,7 +100,8 @@ void ServiceInit(XS_HostInfo* Host)
             xwork_error E={0};
             MdoAgentSessionOptions Opt;MdoAgentSessionOptionsInit(&Opt);
             Opt.WorkspaceRoot=".";Opt.ModelId=Options.ModelId;
-            Opt.Protocol=!strncmp(name,"responses-",10)?MDO_MODEL_PROTOCOL_OPENAI_RESPONSES:Options.Protocol;
+            Opt.Protocol=!strncmp(name,"responses-",10)?MDO_MODEL_PROTOCOL_OPENAI_RESPONSES:
+                !strncmp(name,"anthropic-",10)?MDO_MODEL_PROTOCOL_ANTHROPIC_MESSAGES:Options.Protocol;
             Opt.MaxOutputTokens=128;Opt.PermissionProfile="read-only";Opt.ReasoningEffort="none";
             MdoAgentSession* Session=MdoAgentSessionCreateWithRuntime(MdoBootstrapRuntime(),&Opt,&E);
             if(!Session){printf("client_failed=%s\nprobe_done=1\n",E.sMessage);return;}
@@ -113,6 +120,7 @@ void ServiceInit(XS_HostInfo* Host)
             xwork_run_result R={0};
             if(Active && MdoAgentRunStart(Active,&E))
                 Result=MdoAgentRunWait(Active,MdoDeadlineAfterUs(8000000u),&R,&E);
+            O.ReturnedAt=MdoMonotonicUs();
             Error=E.tModelError;Attempts=R.uModelCalls;Retries=R.uModelRetries;Tools=R.uToolCalls;
             Streams=R.uStreamRetries;
             if(Result==XWORK_RESULT_OK && (!R.sFinalText||strcmp(R.sFinalText,"recovered")))
@@ -144,10 +152,12 @@ void ServiceInit(XS_HostInfo* Host)
             xworkRunResultUnit(&R);MdoAgentRunDestroy(Active);MdoAgentSessionRelease(Session);
             xrtCancelDestroy(O.Cancel);
         }
-        printf("case=%s result=%d kind=%s attempts=%llu retries=%llu streams=%llu arguments=%llu waits=%u deltas=%u restarts=%u tools=%llu ms=%llu first_delay=%u last_delay=%u\n",
+        printf("case=%s result=%d kind=%s attempts=%llu retries=%llu streams=%llu arguments=%llu waits=%u deltas=%u restarts=%u tools=%llu ms=%llu cancel_ms=%llu first_delay=%u last_delay=%u\n",
             name,Result,MdoModelErrorKind(&Error),(unsigned long long)Attempts,(unsigned long long)Retries,
             (unsigned long long)Streams,(unsigned long long)Arguments,O.Retries,O.Deltas,O.Restarts,(unsigned long long)Tools,
-            (unsigned long long)((MdoMonotonicUs()-Started)/1000u),O.FirstDelay,O.LastDelay);
+            (unsigned long long)((MdoMonotonicUs()-Started)/1000u),
+            (unsigned long long)(O.CancelledAt ? (O.ReturnedAt-O.CancelledAt)/1000u : 0u),
+            O.FirstDelay,O.LastDelay);
         if(!strcmp(name,"daily") && strstr(MdoModelErrorMessage(&Error),"00:00 Asia/Shanghai"))
             printf("daily_message=accurate\n");
         fflush(stdout);
@@ -198,6 +208,9 @@ class Model(BaseHTTPRequestHandler):
         if self.path == '/v1/responses':
             name = next(m['content'] for m in body['input'] if m.get('role') == 'user'
                         and isinstance(m['content'], str) and m['content'].startswith('responses-'))
+        elif self.path == '/v1/messages':
+            name = next(n for n in ('anthropic-overload', 'anthropic-quota', 'anthropic-auth')
+                        if n in json.dumps(body['messages']))
         else:
             name = next(m['content'] for m in body['messages'] if m['role'] == 'user' and isinstance(m['content'],str) and not m['content'].startswith('<'))
         with self.lock:
@@ -205,6 +218,40 @@ class Model(BaseHTTPRequestHandler):
             self.ids.setdefault(name, []).append(self.headers.get("X-Trace"))
             self.calls[name] += 1
             attempt = self.calls[name]
+        if name.startswith('anthropic-') or (name.startswith('chat-') and attempt == 1):
+            if name.startswith('anthropic-'):
+                events = [dict(type='message_start', message=dict(id='msg', role='assistant', content=[])),
+                          dict(type='content_block_start', index=0, content_block=dict(type='text', text='')),
+                          dict(type='content_block_delta', index=0, delta=dict(type='text_delta',
+                               text='unfinished draft' if attempt == 1 else 'recovered'))]
+                if attempt == 1:
+                    error = dict(type='overloaded_error' if name != 'anthropic-auth' else 'authentication_error')
+                    if name == 'anthropic-quota':
+                        error['code'] = 'insufficient_quota'
+                    events.append(dict(type='error', error=error))
+                else:
+                    events.extend([dict(type='content_block_stop', index=0),
+                                   dict(type='message_delta', delta=dict(stop_reason='end_turn')),
+                                   dict(type='message_stop')])
+                raw = ''.join('event: ' + e['type'] + '\n' + 'data: ' + json.dumps(e) + '\n\n' for e in events)
+            else:
+                raw = 'data: {"choices":[{"delta":{"content":"unfinished draft"}}]}\n\n'
+                if name in ('chat-cut', 'chat-invalid'):
+                    raw += 'data: {"choices":[{"delta":{"content":"interrupted'
+                    if name == 'chat-invalid':
+                        raw += '\n\n'
+                else:
+                    error = dict(type='server_error')
+                    if name == 'chat-refusal':
+                        error['code'] = 'invalid_api_key'
+                    raw += 'data: ' + json.dumps(dict(error=error)) + '\n\n'
+            raw = raw.encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+            return
         if name.startswith('responses-'):
             if attempt == 1 or name == 'responses-exhausted':
                 start = dict(type='response.output_text.delta', delta='unfinished draft')
@@ -385,6 +432,7 @@ def main():
             from model_fixture import conversation_catalog
             from test_model_runtime import write_models
             catalog=conversation_catalog({"MDO_ORNITH_CHAT_COMPLETIONS_URL":endpoint,
+                "MDO_ORNITH_ANTHROPIC_URL":f'http://127.0.0.1:{server.server_port}/v1/messages',
                 "MDO_ORNITH_RESPONSES_URL":f'http://127.0.0.1:{server.server_port}/v1/responses'})
             catalog["providers"][0].update(credential={"secret_ref":"env:MDO_TEST_MODEL_KEY"},
                 headers=[{"name":"X-Trace","value":"${request.id}"}])
@@ -416,12 +464,17 @@ def main():
                 'responses-tool': (0, 'unknown', 2), 'responses-exhausted': (-1, 'invalid_response', 3),
                 'responses-quota': (-1, 'quota_exceeded', 1), 'responses-auth': (-1, 'authentication_failed', 1),
                 'responses-opaque': (-1, 'invalid_response', 1),
+                'chat-overload': (0, 'unknown', 2), 'chat-refusal': (-1, 'authentication_failed', 1),
+                'chat-cut': (0, 'unknown', 2), 'chat-invalid': (-1, 'invalid_response', 1),
+                'anthropic-overload': (0, 'unknown', 2), 'anthropic-quota': (-1, 'quota_exceeded', 1),
+                'anthropic-auth': (-1, 'authentication_failed', 1),
                 'budget-stall': (-4, 'timeout', 2),
             }
             # xwork admits one fresh correction. A direct xllm lease never does.
             empty = {'empty-recover','thinking-recover','whitespace-recover','empty-reset','empty-exhausted'}
             correction = empty | {'output-recover','output-exhausted','malformed-recover'}
             streams = {'partial-recover','eof-recover','eof-exhausted',
+                       'chat-overload','chat-cut','anthropic-overload',
                        'responses-text','responses-item','responses-tool','responses-exhausted'}
             expected.update({name:(0, 'unknown', 2) for name in empty})
             expected['empty-exhausted'] = (-1, 'empty_response', 2)
@@ -439,7 +492,7 @@ def main():
                 assert (row["result"],row["kind"],row["attempts"])==(result,kind,count), (name,row)
                 assert Model.calls[name]==count and row["tools"]==0, (name,row,Model.calls)
                 assert row["streams"] == (count-1 if name in streams else 0), (name,row)
-                if name.startswith('responses-'):
+                if name.startswith(('responses-', 'chat-', 'anthropic-')):
                     assert row['restarts'] == row['streams'] == row['waits'], (name,row)
                 assert row["arguments"] == int(name == 'malformed-recover'), (name,row)
                 if name in streams or name == 'malformed-recover':
@@ -480,7 +533,10 @@ def main():
             assert rows["retry-after-grow"]["last_delay"]==200 and rows["reset"]["first_delay"]==100
             assert all(rows[k]["waits"]==0 for k in ("budget-expired","deadline","daily","sse-denied"))
             assert rows["persistent-budget"]["waits"]==2 and rows["persistent-cancel"]["waits"]==2
-            assert rows["cancel"]["ms"]<1000 and rows["cancel"]["waits"]==1
+            # The stop must interrupt the advertised second of backoff. Exclude
+            # session creation, admission, the first POST and teardown.
+            assert rows["cancel"]["cancel_ms"] < rows["cancel"]["first_delay"] == 1000
+            assert rows["cancel"]["waits"] == 1
             assert rows["hook-stop"]["waits"]==1 and rows["long-recover"]["ms"]>=1800
             assert rows["eof-exhausted"]["restarts"]==2 and rows["budget-stall"]["ms"]>=1950
             for name in ("partial-recover","eof-recover"):

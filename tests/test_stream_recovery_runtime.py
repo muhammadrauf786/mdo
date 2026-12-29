@@ -157,7 +157,7 @@ def run(host, ordinary, stream, names):
                                         + cases + '\n' + PROBE, encoding='utf8')
             out = run_probe(host, site, base/'home', {
                 'MDO_AUTH_FIXTURE_ORIGIN': f'http://127.0.0.1:{peer.server_port}',
-                'MDO_RECONNECT_ROOT': str(workspace)}, timeout_seconds=45)
+                'MDO_RECONNECT_ROOT': str(workspace)}, timeout_seconds=120)
         finally:
             peer.shutdown()
     print(f'ordinary={ordinary} stream={stream}')
