@@ -68,7 +68,7 @@ xvalue* MdoSessionConversationTurns(const char* Project, const char* Session,
     xstrview Record;
     uint64 End, Latest = 0u, FinalModelTurn = 0u, FinalRun = 0u;
     size_t Count = 0u, i;
-    bool HasMore = false, Lost = false, HasAnswer = false;
+    bool HasMore = false, Lost = false, HasAnswer = false, EarlierAttempt = false;
     char Epoch[65];
     xworkErrorInit(Error);
     if ( Limit == 0u || Limit > 64u ||
@@ -115,6 +115,13 @@ xvalue* MdoSessionConversationTurns(const char* Project, const char* Session,
         if ( Latest == 0u ) Latest = Event->EventId;
         if ( Turn.End == 0u ) Turn.End = Event->EventId;
         if ( Event->AgentDepth == 0u ) {
+            /* A resume starts a new attempt under the same question. Once
+             * past that start, only look for the original input boundary.
+             * Native run and model-turn numbers can repeat on restart. */
+            if ( Event->Kind == XWORK_EVENT_AGENT_START && !Event->GoalContinuation &&
+                 !Event->UserMessageSequence && Event->SchemaVersion >= 3u )
+                EarlierAttempt = true;
+            if ( EarlierAttempt && Event->Kind != XWORK_EVENT_AGENT_START ) continue;
             if ( Event->Kind == XWORK_EVENT_AGENT_DONE || Event->Kind == XWORK_EVENT_ERROR ) {
                 if ( strcmp(Turn.State, "running") == 0 ) {
                     Turn.State = Event->Kind == XWORK_EVENT_ERROR ? "failed" :
@@ -143,6 +150,7 @@ xvalue* MdoSessionConversationTurns(const char* Project, const char* Session,
                 memset(&Turn, 0, sizeof(Turn));
                 Turn.State = "running";
                 HasAnswer = false;
+                EarlierAttempt = false;
             }
         }
         if ( HasMore ) break;

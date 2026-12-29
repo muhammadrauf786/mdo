@@ -217,6 +217,38 @@ def probe(host: Path | None, packed: Path | None = None):
             _, changed = request(port, "GET", path + "/turns?limit=4")
             assert changed["data"]["epoch"] != indexed["data"]["epoch"]
             assert any(item["question"] == "Changed  69" for item in changed["data"]["items"])
+            # A resume has no new input. Only its own events determine the
+            # answer and state, even if a restarted host reuses the run id.
+            def history_event(template, number, **fields):
+                event = {**template, "event_id": number, "run_id": 1, "agent_depth": 0,
+                         "agent_turn": 1, "user_message_sequence": 0, "text": "", **fields}
+                with journal.open("ab") as stream:
+                    stream.write(json.dumps(event).encode() + b"\n")
+
+            def last_turn():
+                status, doc = request(port, "GET", path + "/turns?limit=4")
+                assert status == 200, doc
+                return doc["data"]["items"][-1]
+
+            journal.write_bytes(b"")
+            history_event(starts, 1, user_message_sequence=1, text="Original input")
+            history_event(delta, 2, text="Discarded")
+            history_event(done, 3, success=False)
+            assert last_turn()["state"] == "cancelled"
+            history_event(starts, 4)
+            current = last_turn()
+            assert current["state"] == "running" and current["answer"] == "", current
+            history_event(delta, 5, text="Resumed")
+            assert last_turn()["answer"] == "Resumed"
+            history_event(done, 6, success=False)
+            history_event(starts, 7)
+            history_event(done, 8, agent_depth=1, success=False)
+            assert last_turn()["state"] == "running" and last_turn()["first_event_id"] == 1
+            history_event(done, 9, success=True)
+            assert last_turn()["state"] == "done" and last_turn()["answer"] == ""
+            history_event(starts, 10, user_message_sequence=2, goal_continuation=True, text="Internal")
+            goal = last_turn()
+            assert goal.get("goal_continuation") and goal["question"] == "", goal
             # A process receipt is escaped again in the UI journal. Ordinary
             # paging stays small, but expanding the tool must retain its path.
             receipt = json.dumps({"stdout": {"text": "\n" * 60000,

@@ -14,7 +14,8 @@ static xjsonvisitaction MdoConversationScalarVisit(const xjsonevent* E, void* Da
     MdoConversationScalar* S=Data;
     if (!E->HasName || E->Depth!=1u) return XJSON_VISIT_NEXT;
     const char* Names[]={"schema_version","event_id","occurred_at_us","project_id","session_id",
-        "kind","agent_turn","user_message_sequence","agent_depth","run_id","text","success"};
+        "kind","agent_turn","user_message_sequence","agent_depth","run_id","text","success",
+        "goal_continuation"};
     size_t I=0u;
     for (;I<sizeof(Names)/sizeof(*Names);++I) if(xrtStrEqual(E->Name,xrtStrView(Names[I]))) break;
     if (I==sizeof(Names)/sizeof(*Names)) return XJSON_VISIT_NEXT;
@@ -32,9 +33,11 @@ static xjsonvisitaction MdoConversationScalarVisit(const xjsonevent* E, void* Da
         memcpy(S->Text,E->Value.String.Data,N);S->Text[N]=0;
         return XJSON_VISIT_NEXT;
     }
-    if (I==11u) {
+    if (I==11u || I==12u) {
         if(E->Type!=XJSON_EVENT_BOOL)return XJSON_VISIT_FAIL;
-        S->Info.Success=E->Value.Boolean;return XJSON_VISIT_NEXT;
+        if (I==11u) S->Info.Success=E->Value.Boolean;
+        else S->Info.GoalContinuation=E->Value.Boolean;
+        return XJSON_VISIT_NEXT;
     }
     if (I==2u) {
         if(E->Type==XJSON_EVENT_INT)S->Info.OccurredAt=E->Value.Integer;
