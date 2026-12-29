@@ -37,6 +37,10 @@ export function decodeConversationPage(page, owner) {
           !Number.isSafeInteger(notice.before_event_id) || notice.before_event_id < 0 ||
           !Number.isSafeInteger(notice.offset) || notice.offset < 0 ||
           notice.id !== `${page.epoch}:${notice.offset}:${notice.code}`) { unreadable(); continue; }
+      // Older peers flag a normal page break. Keep it out of both the
+      // notice cache and the stream boundaries used by the renderer.
+      if (notice.code === "event_limit" && page.has_more && notice.before_event_id &&
+          (page.delta || notice.before_event_id <= page.next_before)) continue;
       if (notices.length < 16) notices.push(notice);
     }
   }

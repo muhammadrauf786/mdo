@@ -4066,7 +4066,6 @@
   "mcpActivation.disconnected": "Disconnected",
   "timeline.historyScanLimited": "This execution history is long and has been split into pages. Earlier records can still be loaded.",
   "timeline.historyTextLimited": "This content exceeds the per-section display limit and is shown in parts. Other records are preserved.",
-  "timeline.historySectionLimited": "This section exceeds the display limit. Readable content has been retained.",
   "timeline.historySectionUnreadable": "Some records here cannot be displayed. The rest of the conversation is unaffected.",
   "settings.taskCalls": "Total model calls per task",
   "settings.taskCallsDescription": "Shared by the main agent, subagents and compaction. Defaults to 0 (unlimited). Set 1–4,096 to cap calls. Resuming keeps the count.",

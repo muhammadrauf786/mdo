@@ -4066,7 +4066,6 @@
   "mcpActivation.disconnected": "待连接",
   "timeline.historyScanLimited": "此段执行记录较长，已分段加载；可继续查看更早记录。",
   "timeline.historyTextLimited": "此处内容超出单段显示限额，已分段显示，其余记录正常保留。",
-  "timeline.historySectionLimited": "此段内容超出显示限额，已保留可显示的部分。",
   "timeline.historySectionUnreadable": "此处部分记录异常，暂时无法显示；其他会话内容不受影响。",
   "settings.taskCalls": "任务总调用上限",
   "settings.taskCallsDescription": "主 Agent 与所有子 Agent 共用的模型调用次数，包含上下文压缩。默认 0（不限），可设置 1–4096 次。继续任务时沿用已用次数。",

@@ -58,7 +58,7 @@ test("history recovery messages use all supported interface languages", async co
   }}));
   for(const locale of supportedLocales) {
     await loadLocale(locale);
-    for(const key of ["historyScanLimited","historyTextLimited","historySectionLimited","historySectionUnreadable"]) {
+    for(const key of ["historyScanLimited","historyTextLimited","historySectionUnreadable"]) {
       assert.notEqual(t(`timeline.${key}`),`timeline.${key}`);
       assert.ok(t(`timeline.${key}`).length>10);
     }

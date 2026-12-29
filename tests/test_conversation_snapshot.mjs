@@ -10,6 +10,7 @@ globalThis.window = Object.assign(new EventTarget(), {
 });
 globalThis.document = Object.assign(new EventTarget(), {hidden:false});
 const { decodeConversationPage } = await import("../app/web/js/features/chat/conversation-page.js");
+const { eventsToTimeline } = await import("../app/web/js/features/chat/timeline.js");
 const { timelineStore, selectTimeline, clearTimeline, clearTimelineCache, loadOlderTimeline,
   refreshSelectedTimeline, applyLiveTimeline } = await import("../app/web/js/features/chat/timeline-store.js");
 const sha = text => createHash("sha256").update(text).digest("hex");
@@ -58,6 +59,29 @@ test("a complete reply can exceed the old byte and event preview limits", () => 
   assert.equal(decodeConversationPage(p, owner).items[0].text, items[0].text);
   const tooMany = page(Array.from({length: 4097}, (_, i) => i + 1));
   assert.throws(() => decodeConversationPage(tooMany, owner), {code: "conversation_invalid"});
+});
+test("pagination notices from an older peer do not split or obscure a tool and its result", async () => {
+  const start = withItems(page([1], { has_more:true, next_scan_before:100,
+    notices:[notice("event_limit",100,1)] }), items => {
+    Object.assign(items[0], {kind:"tool_start",run_id:1,agent_depth:0,tool_name:"read",tool_call_id:"c1"});
+  });
+  const delta = page([2], {delta:true,has_more:true,latest_event_id:3,
+    notices:[notice("event_limit",5000,3)]});
+  const end = withItems(page([3], {delta:true}), items => {
+    Object.assign(items[0], {kind:"tool_done",run_id:1,agent_depth:0,tool_name:"read",tool_call_id:"c1",success:true});
+  });
+  fetcher = async url => reply(url.includes("after=1") ? delta : url.includes("after=2") ? end : start);
+  await selectTimeline("qa","a");
+  const {events,historyNotices,cursor} = timelineStore.get().data;
+  assert.equal(cursor,3);
+  assert.deepEqual(historyNotices,[]);
+  const tools = eventsToTimeline(events,false,{historyNotices}).filter(item=>item.kind==="tool");
+  assert.equal(tools.length,1);
+  assert.equal(tools[0].state,"done");
+  assert.equal(tools[0].inputText,"text 1");
+  assert.equal(tools[0].outputText,"text 3");
+  const damaged = page([1,3], {has_more:true, notices:[notice("invalid_record",300,3)]});
+  assert.equal(decodeConversationPage(damaged,owner).notices.length,1);
 });
 test("a slow delta cannot undo a completed prepend or leave an older read stuck", async () => {
   fetcher = async url => reply(url.includes("after=")

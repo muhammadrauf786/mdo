@@ -452,6 +452,9 @@ static xvalue* MdoApiConversationNotices(const MdoConversationPageInfo* Page)
     for (size_t i = 0u; i < Page->NoticeCount; ++i) {
         const MdoConversationNotice* Notice = &Page->Notices[i];
         if (Notice->Kind < MDO_CONVERSATION_SCAN_LIMIT || Notice->Kind > MDO_CONVERSATION_UNREADABLE_EVENT) continue;
+        /* The journal reader retains this boundary for whole-turn consumers.
+         * The timeline follows the cursor, so no event was lost here. */
+        if (Notice->Kind == MDO_CONVERSATION_EVENT_LIMIT && Page->HasMore) continue;
         const char* Code = Codes[Notice->Kind]; char Id[160]; xvalue* Item = xrtValueObject();
         snprintf(Id, sizeof(Id), "%s:%llu:%s", Page->Epoch, (unsigned long long)Notice->Offset, Code);
         bool Ok = Item && MdoApiValueSetString(Item, "id", Id) &&
@@ -472,7 +475,7 @@ bool MdoApiSessionConversationRoute(MdoApiContext* Context)
     MdoOperationFailure Failure = {0};
     MdoConversationPageInfo Page;
     xvalue *Items = NULL, *Data = NULL, *Notices = NULL; char* Json = NULL;
-    size_t JsonSize = 0u, ItemsBytes = 2u;
+    size_t JsonSize = 0u, ItemsBytes;
     if (Context->ParamCount != 2u ||
         !MdoApiCaptureId(Context, 0u, Project, sizeof(Project)) ||
         !MdoApiCaptureId(Context, 1u, Session, sizeof(Session))) goto invalid;
@@ -509,7 +512,10 @@ bool MdoApiSessionConversationRoute(MdoApiContext* Context)
     }
     if ((Before && After) || ((Seen & 16u) && (!(Seen & 8u) || (Seen & 2u)))) goto invalid;
     MdoHistoryWindow Window = {Before, After, Epoch, (size_t)Limit, (Seen & 16u) != 0u, ScanBefore, false};
-    MdoSessionEventSnapshot* Snapshot = MdoReadMessages(Project, Session, &Window, &Page, &Failure);
+    MdoSessionEventSnapshot* Snapshot;
+read_page:
+    ItemsBytes = 2u;
+    Snapshot = MdoReadMessages(Project, Session, &Window, &Page, &Failure);
     if (!Snapshot) return MdoApiReplyError(Context, Failure.Status, Failure.Code, Failure.Message, NULL);
     Items = xrtValueArray(); Data = xrtValueObject();
     if (!Items || !Data) goto fail;
@@ -550,8 +556,10 @@ bool MdoApiSessionConversationRoute(MdoApiContext* Context)
              * envelope per item so one bad section cannot reject the page. */
             size_t Cost = Size + strlen(Node) + 128u;
             if (Cost + 1u > MDO_API_CONVERSATION_ITEMS_MAX_BYTES - ItemsBytes) {
-                MdoSessionConversationPageNotice(&Page, MDO_CONVERSATION_EVENT_LIMIT, Event.EventId, Event.EventId);
-                xrtValueRelease(Item); continue;
+                xrtValueRelease(Item);
+                if (!Window.WholeTurns) goto smaller_page;
+                MdoSessionConversationPageNotice(&Page, MDO_CONVERSATION_UNREADABLE_EVENT, Event.EventId, Event.EventId);
+                continue;
             }
             ItemsBytes += Cost + 1u;
             Ok = MdoApiValueAppendTake(Items, &Item);
@@ -560,12 +568,9 @@ bool MdoApiSessionConversationRoute(MdoApiContext* Context)
         if (!Ok) goto fail;
     }
     Json = xrtJsonStringify(Items, false, &JsonSize);
-    /* Defensive check if envelope fields grow beyond the per-item reserve:
-     * discard only the overflowing suffix, never all the healthy rows. */
-    while (Json && JsonSize > MDO_API_CONVERSATION_ITEMS_MAX_BYTES && xrtValueCount(Items)) {
-        xrtValueArrayRemove(Items, xrtValueCount(Items) - 1u, 1u);
-        xrtFree(Json); Json = xrtJsonStringify(Items, false, &JsonSize);
-        MdoSessionConversationPageNotice(&Page, MDO_CONVERSATION_EVENT_LIMIT, 0u, Page.NextScanBefore);
+    if (Json && JsonSize > MDO_API_CONVERSATION_ITEMS_MAX_BYTES) {
+        if (Window.WholeTurns) goto fail;
+        goto smaller_page;
     }
     Notices = MdoApiConversationNotices(&Page);
     if (!Json || !MdoApiConversationHash(xrtStrViewN(Json, JsonSize), Hash) ||
@@ -584,6 +589,14 @@ bool MdoApiSessionConversationRoute(MdoApiContext* Context)
     if (Page.HasScanBefore && !MdoApiValueSetUInt(Data, "next_scan_before", Page.NextScanBefore)) goto fail;
     xrtFree(Json); xrtValueRelease(Items); MdoSessionEventSnapshotRelease(Snapshot);
     return MdoApiReplySuccessTake(Context, 200u, Data, NULL);
+smaller_page:
+    /* Extra wire metadata can exceed the journal estimate. Re-read once
+     * with the small turn window so the reader sets the exact continuation
+     * instead of advancing the cursor past omitted tool calls. */
+    xrtFree(Json); Json = NULL;
+    xrtValueRelease(Items); xrtValueRelease(Data); MdoSessionEventSnapshotRelease(Snapshot);
+    Window.WholeTurns = true;
+    goto read_page;
 invalid:
     return MdoApiReplyError(Context, 400u, "invalid_query", "Only bounded before, after, epoch, scan_before and limit are accepted", NULL);
 fail:

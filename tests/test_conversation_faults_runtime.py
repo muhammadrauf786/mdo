@@ -20,12 +20,13 @@ from test_conversation_groups_runtime import prepare_history_home
 from test_conversation_faults_native import record, line
 
 ROOT = Path(__file__).resolve().parents[1]
+EVENT_SCHEMA = json.loads((ROOT/'deps.lock').read_text(encoding='utf-8'))['mdo']['session_event_schema_version']
 
 
 def fixture(session, name):
-    def add(ident, kind, text=''):
+    def add(ident, kind, text='', **fields):
         item = record(session, ident, kind, text)
-        item['project_id'] = 'default'
+        item.update(project_id='default', schema_version=EVENT_SCHEMA, **fields)
         return line(item)
     if name == 'bad-middle':
         return (add(1, 0, '请整理 Excel，并展示处理结果。') + add(2, 2, '正常内容：已识别原始表格和字段。') +
@@ -36,7 +37,7 @@ def fixture(session, name):
         return add(1, 0, 'healthy question') + add(2, 2, 'healthy prefix') + (b'{' + b' '*1022 + b'\n')*(18*1024)
     if name == 'long-text':
         return (add(1, 0, 'long reply') + b''.join(add(n+2, 2, 'x'*60000) for n in range(20)) +
-            add(22, 4) + add(23, 10))
+            add(22, 10))
     if name == 'bad-attachment':
         return add(1, 0, 'question with damaged attachment metadata') + add(2, 2, 'healthy reply') + add(3, 10)
     if name == 'oversized-record':
@@ -49,6 +50,34 @@ def fixture(session, name):
         return add(1, 0, 'large question') + b''.join(
             add(i, 6, base64.b64encode(rng.randbytes(2900)).decode())
             for i in range(2, 462)) + add(462, 2, 'final reply') + add(463, 10)
+    if name == 'paged-tools':
+        rows = [add(1, 0, 'tool batch')]
+        for i in range(420):
+            for kind in (5, 6):
+                rows.append(add(len(rows)+1, kind, f'{i}/{kind} ' + 'x'*4000,
+                                tool_name='read', tool_call_id=f'read-{i}'))
+        # Both a new event and an aggregate can straddle a live page.
+        return b''.join(rows) + add(842, 2, 'a'*60000) + add(843, 2, 'b'*60000) + add(844, 10)
+    if name == 'wire-overflow':
+        # Usage and timing are added to the wire object after page selection.
+        # A result near the end must not disappear when these push it over 4 MiB.
+        usage = dict(reported=0, system_estimate=1, user_estimate=2, assistant_estimate=3,
+                     results_estimate=4, tools_estimate=5, tool_count=8, mcp_count=0,
+                     tool_fingerprint='a'*16, system_fingerprint='b'*16, tool_change='same',
+                     goal_present=False, goal_bound=False)
+        context = dict(exact=True, fill_tokens=100, growth_tokens=10, estimated_input_tokens=90,
+                       input_budget_tokens=120000, compact_threshold_tokens=100000)
+        timing = dict(first_byte_ms=123, first_token_ms=345, request_duration_ms=6789)
+        source = dict(namespace='n'*90, member='m'*48, agent='a'*90)
+        rows = [add(1, 0, 'metadata')]
+        for i in range(2500):
+            rows.append(add(i+2, 4, agent_turn=i+1, model_usage=usage, context=context,
+                            model_timing=timing, source=source, model_request_id='r'*128,
+                            model_finish_reason='tool_calls', model_attempts=1,
+                            model_tool_call_count=1, model_http_status=200))
+        rows.extend([add(2502, 5, 'input', tool_name='read', tool_call_id='last'),
+                     add(2503, 6, 'output', tool_name='read', tool_call_id='last'), add(2504, 10)])
+        return b''.join(rows)
     raise AssertionError(name)
 
 
@@ -72,6 +101,44 @@ def check_large_reply(port, endpoint):
             connection.close()
 
 
+def check_paged_tools(port, endpoint):
+    epoch = None
+    for live in (False, True):
+        query = f'?after=1&epoch={epoch}' if live else '?limit=1'
+        collected = []
+        cursor = 1 if live else None
+        for count in range(1, 101):
+            status, doc = request(port, 'GET', endpoint + query, timeout=10)
+            assert status == 200, status
+            page = doc['data']
+            epoch = epoch or page['epoch']
+            assert page['epoch'] == epoch and page['delta'] == live
+            assert not page['notices'], (live, page['notices'])
+            rows = json.loads(page['items_json'])
+            assert rows and not page['history_lost']
+            if live:
+                assert page['next_cursor'] > cursor
+                cursor = page['next_cursor']
+                query = f'?after={cursor}&epoch={epoch}'
+                collected.extend(rows)
+            else:
+                assert cursor is None or page['next_scan_before'] < cursor
+                cursor = page['next_scan_before']
+                query = f'?before={page["next_before"]}&scan_before={cursor}&epoch={epoch}&limit=1'
+                collected[0:0] = rows
+            if not page['has_more']: break
+        assert count > 1 and not page['has_more']
+        tools = [r for r in collected if r['kind'] in ('tool_start', 'tool_done')]
+        assert [r['event_id'] for r in tools] == list(range(2, 842))
+        for i, row in enumerate(tools):
+            assert row['tool_call_id'] == f'read-{i//2}'
+            assert row['kind'] == ('tool_start', 'tool_done')[i%2]
+            assert row['text'] == f'{i//2}/{5+i%2} ' + 'x'*4000
+        assert ''.join(r['text'] for r in collected if r['kind']=='model_text_delta') == 'a'*60000 + 'b'*60000
+        assert collected[-1]['event_id'] == 844
+        print(f'PASS 420 paired tools across {count} {"live" if live else "history"} pages', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--packed', type=Path, required=True)
@@ -89,7 +156,7 @@ def main():
         try:
             _, boot = wait_bootstrap(process, port, path/'packed.log')
             assert boot['data']['ready'], boot
-            for name in ['large-process','bad-middle','all-bad','bad-suffix','long-text','bad-attachment','oversized-record']:
+            for name in ['paged-tools','wire-overflow','large-process','bad-middle','all-bad','bad-suffix','long-text','bad-attachment','oversized-record']:
                 status, doc = request(port, 'POST', '/api/v1/sessions', dict(project_id='default',
                     title=name, agent_id='mdo.default', model_id='history-fixture',
                     protocol='openai-responses', reasoning_effort='medium', max_output_tokens=1024))
@@ -110,12 +177,15 @@ def main():
             pages = {}
             for name, session in sessions.items():
                 endpoint = f'/api/v1/projects/default/sessions/{session}/conversation'
+                if name == 'paged-tools':
+                    check_paged_tools(port, endpoint)
+                    continue
                 if name == 'large-process':
                     check_large_reply(port, endpoint)
                     continue
                 query = '?limit=1'; seen = []; notices = []; previous = None
-                for number in range(8):
-                    status, doc = request(port, 'GET', endpoint+query)
+                for number in range(32):
+                    status, doc = request(port, 'GET', endpoint+query, timeout=10)
                     assert status == 200, (name, doc)
                     page = doc['data']; rows = json.loads(page['items_json'])
                     assert hashlib.sha256(page['items_json'].encode()).hexdigest() == page['items_hash']
@@ -132,6 +202,13 @@ def main():
                     if not page['has_more']: break
                     query = f"?limit=1&before={page['next_before']}&scan_before={previous}&epoch={page['epoch']}"
                 else: raise AssertionError(f'{name}: paging failed to reach beginning')
+                if name == 'wire-overflow':
+                    assert not notices and number > 0, (number, notices)
+                    ordered = sorted(seen, key=lambda r:r['event_id'])
+                    assert [r['event_id'] for r in ordered] == list(range(1, 2505))
+                    assert [r['text'] for r in ordered[-3:-1]] == ['input', 'output']
+                    print(f'PASS metadata-heavy reply across {number+1} pages', flush=True)
+                    continue
                 assert notices, name
                 texts = [row['text'] for row in sorted(seen,key=lambda row:row['event_id']) if row['kind']=='model_text_delta']
                 if name == 'bad-middle':

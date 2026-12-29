@@ -1418,8 +1418,7 @@ export function createTimelineView({ container, welcome, toBottom, store, sessio
         projection.lastEvent !== events?.at(-1) || projection.historyLost !== historyLost ||
         projection.historyNotices !== historyNotices) {
       const noticeText = code => t(code === "scan_limit" ? "timeline.historyScanLimited" :
-        code === "text_limit" ? "timeline.historyTextLimited" : code === "event_limit"
-          ? "timeline.historySectionLimited" : "timeline.historySectionUnreadable");
+        code === "text_limit" ? "timeline.historyTextLimited" : "timeline.historySectionUnreadable");
       const branch = data?.thread;
       const tree = branch || indexDelegations(events ?? []);
       if (!branch) onDelegations?.(tree, data);
