@@ -144,6 +144,7 @@ typedef struct MdoAgentRunInfo {
     /* Settled root work. ModelCalls includes exchanges on retry and summary;
      * AgentTurns excludes transport retries and summaries. */
     uint64 AgentTurns, ModelCalls, ToolCalls, Compactions;
+    uint32 TurnRetryBase, TurnAutomaticBase, TurnChildStreams;
 } MdoAgentRunInfo;
 
 void MdoAgentSessionOptionsInit(MdoAgentSessionOptions* Options);

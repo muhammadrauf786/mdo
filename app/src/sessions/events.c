@@ -58,6 +58,7 @@ struct MdoSessionEventBridge {
     uint64 ContextWindowTokens;
     MdoSessionEventSource Source;
     MdoModelInputEstimate Estimate; /* only while writing under Bridge->Lock */
+    const MdoRetryTrace* Retry; /* borrowed only during the locked append */
     char Path[MDO_SESSION_PATH_CAPACITY];
     uint64 NextEventId;
     xwork_event_fn UserEvent;
@@ -280,6 +281,44 @@ static void MdoEventsFailure(const xwork_event* Event, MdoModelFailureInfo* F)
         MdoEventsLabel(F->Reason,sizeof(F->Reason),xrtStrView(Event->sFinishReason));
 }
 
+/* An apparently well-formed provider tag can still be a secret or user
+ * input. Never persist arbitrary strings, hashes of the body or headers. */
+const char* MdoSessionFailureTag(const char* Tag)
+{
+    static const char* const Tags[]={
+        "api_error","error","stream_error","stream_disconnected","server_error",
+        "internal_server_error","overloaded_error","service_unavailable","gateway_timeout",
+        "upstream_timeout","bad_gateway","upstream_unavailable","rate_limit_error",
+        "rate_limit_exceeded","insufficient_quota","quota_exceeded","upstream_quota_exceeded",
+        "authentication_error","invalid_api_key","invalid_token","permission_error",
+        "permission_denied","invalid_request_error","context_length_exceeded","content_filter",
+        "insufficient_balance","daily_token_limit","minute_request_limit","request_too_large",
+        "request_unconfirmed","upstream_configuration_error","concurrency_limit","timeout",
+        "400","401","403","408","429","500","502","503","504"
+    };
+    if (!Tag || !*Tag) return "";
+    for (size_t i=0;i<sizeof(Tags)/sizeof(Tags[0]);++i)
+        if (!strcmp(Tag,Tags[i])) return Tags[i];
+    return "other";
+}
+
+static bool MdoEventsWriteRetry(xvalue* Object,const MdoRetryTrace* T)
+{
+    if (!T->Decision[0]) return true;
+    xvalue* V=xrtValueObject();
+    cstr Code=MdoSessionFailureTag(T->Code),Type=MdoSessionFailureTag(T->Type);
+    if (!V || !MdoEventsObjectString(V,"code",Code,strlen(Code)) ||
+        !MdoEventsObjectString(V,"type",Type,strlen(Type)) ||
+        !MdoEventsObjectString(V,"decision",T->Decision,strlen(T->Decision)) ||
+        !MdoEventsObjectString(V,"local_id",T->LocalId,strlen(T->LocalId)) ||
+        !MdoEventsObjectTake(V,"ordinary_left",xrtValueUInt(T->OrdinaryLeft)) ||
+        !MdoEventsObjectTake(V,"stream_left",xrtValueUInt(T->StreamLeft))) {
+        xrtValueRelease(V);
+        return false;
+    }
+    return MdoEventsObjectTake(Object,"retry",V);
+}
+
 bool MdoSessionWriteModelFailure(xvalue* Object, const MdoModelFailureInfo* F)
 {
     if (!F->Present) return true;
@@ -295,7 +334,8 @@ bool MdoSessionWriteModelFailure(xvalue* Object, const MdoModelFailureInfo* F)
         !MdoEventsObjectTake(V,"timeout_ms",xrtValueUInt(F->TimeoutMs)) ||
         !MdoEventsObjectTake(V,"last_progress_ms",xrtValueUInt(F->LastProgressMs)) ||
         !MdoEventsObjectString(V,"progress",F->Progress,strlen(F->Progress)) ||
-        !MdoEventsObjectString(V,"reason",F->Reason,strlen(F->Reason))) {
+        !MdoEventsObjectString(V,"reason",F->Reason,strlen(F->Reason)) ||
+        !MdoEventsWriteRetry(V,&F->Retry)) {
         xrtValueRelease(V);
         return false;
     }
@@ -489,6 +529,7 @@ static char* MdoEventsRecordWithHistory(const MdoSessionEventBridge* Bridge,
         if (Event->sProviderCode)
             snprintf(Error.sProviderCode, sizeof(Error.sProviderCode), "%s",
                 Event->sProviderCode);
+        if (Bridge->Retry) strcpy(Error.sProviderType,Bridge->Retry->Type);
         /* A provider's typed cause wins even during summarization. Otherwise
          * use the actual operation phase, never parse diagnostic English. */
         bool Guard = !strcmp(Error.sProviderCode,"repeated_results") ||
@@ -525,6 +566,7 @@ static char* MdoEventsRecordWithHistory(const MdoSessionEventBridge* Bridge,
     if (Event->eKind==XWORK_EVENT_ERROR || Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY) {
         MdoModelFailureInfo Failure={0};
         if (!History) MdoEventsFailure(Event,&Failure);
+        if (!History && Bridge->Retry) Failure.Retry=*Bridge->Retry;
         if (!MdoSessionWriteModelFailure(Object,History ? &History->ModelFailure : &Failure)) goto done;
     }
     Json = xrtJsonStringify(Object, false, Size);
@@ -677,7 +719,8 @@ static bool MdoEventsReadFailure(const xvalue* V, MdoModelFailureInfo* F)
     xstrview S;
     int64 Status, System;
     uint64 Http;
-    if (xrtValueType(V)!=XVALUE_OBJECT || xrtValueCount(V)!=12u ||
+    const xvalue* R=xrtValueObjectGet(V,XRT_STR_LITERAL("retry"));
+    if (xrtValueType(V)!=XVALUE_OBJECT || xrtValueCount(V)!=(R?13u:12u) ||
         !MdoEventsValueString(V,"request_id",&S) || !MdoEventsLabel(F->RequestId,sizeof(F->RequestId),S) ||
         !MdoEventsValueString(V,"transport_phase",&S) || !MdoEventsLabel(F->Phase,sizeof(F->Phase),S) ||
         !MdoEventsValueString(V,"transport_error",&S) || !MdoEventsLabel(F->TransportError,sizeof(F->TransportError),S) ||
@@ -691,6 +734,22 @@ static bool MdoEventsReadFailure(const xvalue* V, MdoModelFailureInfo* F)
         !MdoEventsValueUInt(V,"duration_ms",&F->DurationMs) ||
         !MdoEventsValueUInt(V,"timeout_ms",&F->TimeoutMs) ||
         !MdoEventsValueUInt(V,"last_progress_ms",&F->LastProgressMs) || F->LastProgressMs>UINT32_MAX) return false;
+    if (R) {
+        MdoRetryTrace* T=&F->Retry;
+        uint64 Ordinary,Stream;
+        if (xrtValueType(R)!=XVALUE_OBJECT || xrtValueCount(R)!=6u ||
+            !MdoEventsValueString(R,"code",&S) || !MdoEventsLabel(T->Code,sizeof(T->Code),S) ||
+            strcmp(T->Code,MdoSessionFailureTag(T->Code)) ||
+            !MdoEventsValueString(R,"type",&S) || !MdoEventsLabel(T->Type,sizeof(T->Type),S) ||
+            strcmp(T->Type,MdoSessionFailureTag(T->Type)) ||
+            !MdoEventsValueString(R,"decision",&S) || !S.Size || !MdoEventsLabel(T->Decision,sizeof(T->Decision),S) ||
+            !MdoEventsValueString(R,"local_id",&S) || !MdoEventsLabel(T->LocalId,sizeof(T->LocalId),S) ||
+            (S.Size && (S.Size!=32u || strspn(T->LocalId,"0123456789abcdef")!=32u)) ||
+            !MdoEventsValueUInt(R,"ordinary_left",&Ordinary) || Ordinary>100u ||
+            !MdoEventsValueUInt(R,"stream_left",&Stream) || Stream>10u) return false;
+        T->OrdinaryLeft=(uint32)Ordinary;
+        T->StreamLeft=(uint32)Stream;
+    }
     F->TransportStatus=(int32)Status;
     F->SystemError=(int32)System;
     F->ResponseStatus=(uint32)Http;
@@ -1896,11 +1955,11 @@ void MdoSessionEventBridgePendingClear(MdoSessionEventBridge* Bridge,
 
 bool MdoSessionEventBridgeOnEvent(void* Value, const xwork_event* Event)
 {
-    return MdoSessionEventBridgeMeasured(Value, Event, NULL);
+    return MdoSessionEventBridgeMeasured(Value, Event, NULL, NULL);
 }
 
 bool MdoSessionEventBridgeMeasured(void* Value, const xwork_event* Event,
-    const MdoModelInputEstimate* Estimate)
+    const MdoModelInputEstimate* Estimate, const MdoRetryTrace* Retry)
 {
     MdoSessionEventBridge* Bridge = (MdoSessionEventBridge*)Value;
     MdoSessionDataLease* DataLease;
@@ -1931,7 +1990,9 @@ bool MdoSessionEventBridgeMeasured(void* Value, const xwork_event* Event,
             Bridge->PendingIds, Count);
     }
     if (Estimate) Bridge->Estimate = *Estimate;
+    Bridge->Retry=Retry;
     if ( Ok ) Ok = MdoEventsStreamAppend(Bridge, &UserEvent);
+    Bridge->Retry=NULL;
     if (Estimate) memset(&Bridge->Estimate,0,sizeof(Bridge->Estimate));
     if ( Ok && Event->eKind == XWORK_EVENT_AGENT_START && !Event->uAgentDepth )
         (void)MdoSessionRecordActivity(Bridge->ProjectId, Bridge->SessionId,

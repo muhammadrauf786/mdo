@@ -36,6 +36,27 @@ void ServiceInit(XS_HostInfo* Host) {
     printf("failure_replayed=%u\n",Good && !strcmp(Parsed.Info.ModelErrorKind,"daily_token_limit") &&
         !strcmp(Parsed.Info.ModelFailure.RequestId,"req-test:01") && Parsed.Info.ModelFailure.SystemError==-45);
     MdoEventsOwnedUnit(&Parsed);xrtFree(Replayed);
+    MdoRetryTrace T={.OrdinaryLeft=3,.StreamLeft=1};
+    strcpy(T.Decision,"provider_refusal");strcpy(T.Code,"secret-looking-tag");strcpy(T.Type,"api_error");
+    strcpy(T.LocalId,"0123456789abcdef0123456789abcdef");
+    Bridge.Retry=&T;
+    char* WithTrace=MdoEventsRecord(&Bridge,2,&Event,"",0,NULL,&ReplayedSize);
+    Bridge.Retry=NULL;
+    Good=WithTrace && !strstr(WithTrace,"secret-looking-tag") &&
+        MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(WithTrace,ReplayedSize),&Parsed);
+    MdoRetryTrace* R=&Parsed.Info.ModelFailure.Retry;
+    Good=Good && !strcmp(R->Code,"other") && !strcmp(R->Type,"api_error") && R->OrdinaryLeft==3 &&
+        R->StreamLeft==1 && !strcmp(R->Decision,"provider_refusal") && !strcmp(R->LocalId,T.LocalId);
+    Replayed=MdoEventsRecordWithHistory(&Bridge,3,&Replay,"",0,NULL,&ReplayedSize,&Parsed.Info);
+    MdoEventsOwnedUnit(&Parsed);
+    Good=Good && Replayed && MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrViewN(Replayed,ReplayedSize),&Parsed)
+        && !strcmp(Parsed.Info.ModelFailure.Retry.LocalId,T.LocalId);
+    MdoEventsOwnedUnit(&Parsed);xrtFree(Replayed);
+    char* Unknown=WithTrace?strstr(WithTrace,"api_error"):NULL;
+    if(Unknown)*Unknown='z';
+    printf("retry_trace=%u\n",Good && Unknown &&
+        !MdoEventsParse(Bridge.ProjectId,Bridge.SessionId,xrtStrView(WithTrace),&Parsed));
+    MdoEventsOwnedUnit(&Parsed);xrtFree(WithTrace);
     Event.sProviderRequestId=NULL;memset(&Event.tDiagnostics,0,sizeof(Event.tDiagnostics));
     xvalue* Root=xrtJsonParse(xrtStrViewN(Json,Size)); xrtFree(Json);
     char* Invalid=strstr((Json=xrtJsonStringify(Root,false,&Size)),"req-test:01");
@@ -183,7 +204,7 @@ def main():
         (site / 'probe.c').write_text(PROBE, encoding='utf-8')
         output = run_probe(host, site, base / 'home')
         for expected in ('current=1 schema=16 kind=daily_token_limit status=429 attempts=1',
-                         'failure_record=1', 'failure_replayed=1', 'unsafe_receipt_rejected=1', 'prior_error=1',
+                         'failure_record=1', 'failure_replayed=1', 'retry_trace=1', 'unsafe_receipt_rejected=1', 'prior_error=1',
                          'local_profile=1 kind=profile_credential_unavailable',
                          'image_profile=1 kind=profile_image_unsupported',
                          'upstream_profile_code=1 kind=authentication_failed',

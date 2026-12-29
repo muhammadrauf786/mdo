@@ -106,6 +106,37 @@ void ServiceInit(XS_HostInfo* Host){
     xwork_event Child={0};Child.eKind=XWORK_EVENT_RECOVERY_WAIT;Child.uAgentDepth=1;
     Child.uHttpStatus=429;Child.tDiagnostics.uRetryAfterMs=30;
     bool Independent=MdoAgentsForwardEvent(&Owner,NULL,NULL,&Child)&&Owner.ModelWait&&!strcmp(Owner.ModelWait,"waiting_account");
+    MdoAgentInstance One={0},Two={0};
+    Owner.Instances=&One;One.Next=&Two;One.ModelAgentId=11;Two.ModelAgentId=12;
+    One.RetryStreak=1;One.StreamRetries=2;
+    MdoAgentModelLease Parent={.Owner=&Owner,.Root=true},A={.Owner=&Owner,.Instance=&One},B={.Owner=&Owner,.Instance=&Two};
+    MdoTurnRecovery* T=&Owner.Turn;
+    strcpy(T->Id,"t");strcpy(T->Attempt,"a");strcpy(T->State,"running");strcpy(T->Action,"none");strcpy(T->Reason,"none");
+    T->Retries=4;T->RetryBase=4;T->Automatic=T->Resumes=2;T->AutomaticBase=2;
+    T->StreamRetries=T->ChildStreams=2;
+    bool Budgets=MdoAgentsCanRetry(&Parent,1) && !MdoAgentsCanRetry(&A,1) && MdoAgentsCanRetry(&B,1) &&
+        !MdoAgentsCanRetry(&B,0) && MdoAgentsStreamUsed(&A)==2 && !MdoAgentsStreamUsed(&B) && !MdoAgentsStreamUsed(&Parent);
+    ++T->Retries;
+    Child.eKind=XWORK_EVENT_MODEL_DONE;Child.bSuccess=true;Child.uAgentId=11;
+    Budgets=Budgets && MdoAgentsForwardEvent(&Owner,NULL,NULL,&Child) && MdoAgentsCanRetry(&A,1) &&
+        !MdoAgentsCanRetry(&Parent,1) && MdoAgentsStreamUsed(&A)==2;
+    char Buf[1024];MdoTurnRecovery Copy={0};
+    xvalue* V=MdoTurnPortable(T,Buf)?xrtJsonParse(xrtStrView(Buf)):NULL;
+    Budgets=Budgets && V && MdoTurnDecode(V,&Copy) && !MdoTurnCanRetry(&Copy,1) &&
+        MdoTurnCanRetry(&Copy,2) && Copy.ChildStreams==2 && Copy.Retries==5 && Copy.Automatic==2;
+    xrtValueObjectSetNew(V,XRT_STR_LITERAL("child_streams"),xrtValueUInt(3));
+    Budgets=Budgets && !MdoTurnDecode(V,&Copy);
+    xrtValueObjectRemove(V,XRT_STR_LITERAL("child_streams"));
+    xrtValueObjectRemove(V,XRT_STR_LITERAL("retry_base"));
+    xrtValueObjectRemove(V,XRT_STR_LITERAL("automatic_base"));
+    Budgets=Budgets && MdoTurnDecode(V,&Copy) && MdoTurnRetryStreak(&Copy)==7;
+    xrtValueRelease(V);
+    Child.uAgentDepth=0;Child.bSuccess=false;
+    Budgets=Budgets && MdoAgentsForwardEvent(&Owner,NULL,NULL,&Child) && !MdoAgentsCanRetry(&Parent,1);
+    Child.bSuccess=true;
+    Budgets=Budgets && MdoAgentsForwardEvent(&Owner,NULL,NULL,&Child) && MdoAgentsCanRetry(&Parent,1)
+        && T->Retries==5 && T->Automatic==2 && !MdoTurnCanRetry(T,0);
+    printf("durable_budgets=%d\n",Budgets);
     xrtMutexDestroy(Owner.InstanceLock);
     printf("isolation=%d\n",Independent);
     MdoSessionEventBridge Bridge={0};strcpy(Bridge.ProjectId,"default");strcpy(Bridge.SessionId,"0123456789abcdef0123456789abcdef");
@@ -210,7 +241,7 @@ def main():
                     if 'probe_done=1' in log.read_text(errors='replace'): break
                     time.sleep(.1)
             text = log.read_text(errors='replace')
-            for expected in ['isolation=1','reject_schema8=1','timing_and_schema=1','probe_done=1',
+            for expected in ['isolation=1','durable_budgets=1','reject_schema8=1','timing_and_schema=1','probe_done=1',
                              'http_cancel=1 waiting=1 connecting=0 replay=1 api=1 bad=0',
                              'http_configured=1 waiting=2 connecting=2 replay=4 api=4 bad=0',
                              'http_online=1 waiting=2 connecting=2 replay=4 api=4 bad=0']:

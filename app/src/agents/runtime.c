@@ -102,6 +102,9 @@ typedef struct MdoAgentInstance {
     unsigned MemoryChanges;
     uint64 ModelCalls;
     uint64 RunModelCalls;
+    uint64 ModelAgentId;
+    uint32 RetryStreak, StreamRetries;
+    MdoRetryTrace RetryTrace;
     char ModelRequestId[33];
     struct MdoAgentInstance* Next;
 } MdoAgentInstance;
@@ -154,6 +157,7 @@ typedef struct MdoAgentOwner {
     xwork_tool_catalog* DelegationTools;
     xwork_agent* RootAgent;
     char RootRequestId[33];
+    MdoRetryTrace RootTrace;
     xvalue *McpPins, *McpActive;
     MdoAgentResolvedModel RootModel;
     MdoAgentResolvedModel NextModel;
@@ -230,6 +234,22 @@ struct MdoAgentRun {
  * available before permission discovery, unlike workspace-based guesses. */
 static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,void* Data,const xwork_event* Event){
     xwork_event Recovery;
+    /* Only MODEL_DONE follows validation and durable assistant commit.
+     * Neither a successful HTTP response nor another agent can reset a streak. */
+    if (Event->eKind==XWORK_EVENT_MODEL_DONE && Event->bSuccess) {
+        xrtMutexLock(Owner->InstanceLock);
+        MdoTurnRecovery* Turn=&Owner->Turn;
+        if (!Event->uAgentDepth) {
+            if (Turn->RetryBase!=Turn->Retries || Turn->AutomaticBase!=Turn->Automatic) {
+                Turn->RetryBase=Turn->Retries;
+                Turn->AutomaticBase=Turn->Automatic;
+                if (Owner->SaveTurn && !Owner->SaveTurn(Owner->ProductProject,Owner->ProductSession,Turn))
+                    xrtClearError();
+            }
+        } else for (MdoAgentInstance* I=Owner->Instances; I; I=I->Next)
+            if (I->ModelAgentId==Event->uAgentId) { I->RetryStreak=0; break; }
+        xrtMutexUnlock(Owner->InstanceLock);
+    }
     if(Event->eKind==XWORK_EVENT_RECOVERY_WAIT){
         Recovery=*Event;
         Recovery.eKind=MDO_AGENT_EVENT_MODEL_RETRY;
@@ -251,7 +271,9 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         Event=&Recovery;
     } else if (Event->eKind==XWORK_EVENT_ERROR && Event->tDiagnostics.bModelDataDelivered) {
         xrtMutexLock(Owner->InstanceLock);
-        uint32 Used=Owner->Turn.StreamRetries;
+        uint32 Used=Owner->Turn.StreamRetries-Owner->Turn.ChildStreams;
+        if (Event->uAgentDepth) for (MdoAgentInstance* I=Owner->Instances; I; I=I->Next)
+            if (I->ModelAgentId==Event->uAgentId) { Used=I->StreamRetries; break; }
         xrtMutexUnlock(Owner->InstanceLock);
         Recovery=*Event;
         Recovery.sFinishReason=MdoModelStreamReason(Event->eModelErrorCode,&Event->tDiagnostics,Used);
@@ -273,6 +295,18 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
         !MdoModuleAgentIdentityBegin(Owner,Event->uAgentId,Owner->ProductProject,Owner->ProductSession))xrtClearError();
     if(Event->eKind==XWORK_EVENT_AGENT_START&&Event->uAgentId)MdoModuleAgentSetMemberContext(NULL,Owner,Event->uAgentId,Owner->Namespace,Owner->MemberId);
     MdoModelInputEstimate Estimate = {0};
+    MdoRetryTrace Trace={0};
+    if ((Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY || Event->eKind==XWORK_EVENT_ERROR) &&
+        Event->tDiagnostics.uStartedMs && MdoSessionEventSinkRetrySafe(Forward)) {
+        xrtMutexLock(Owner->InstanceLock);
+        const MdoRetryTrace* Last=Event->uAgentDepth ? NULL : &Owner->RootTrace;
+        if (Event->uAgentDepth) for (MdoAgentInstance* I=Owner->Instances;I;I=I->Next)
+            if (I->ModelAgentId==Event->uAgentId) { Last=&I->RetryTrace; break; }
+        if (Last && Last->StartedMs==Event->tDiagnostics.uStartedMs) Trace=*Last;
+        xrtMutexUnlock(Owner->InstanceLock);
+        if (Trace.StartedMs && Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY)
+            strcpy(Trace.Decision,!strcmp(Event->sFinishReason,"waiting_stream") ? "stream_wait" : "retry_wait");
+    }
     bool Measure = Event->eKind == XWORK_EVENT_MODEL_DONE && MdoSessionEventSinkRetrySafe(Forward);
     if (Measure) {
         uint64 Thread = xrtThreadCurrentId();
@@ -287,7 +321,8 @@ static bool MdoAgentsForwardEvent(MdoAgentOwner* Owner,xwork_event_fn Forward,vo
     bool Ok=!Forward;uint32 Attempt=0;
     while(!Ok){
         xrtClearError();
-        Ok=Measure ? MdoSessionEventBridgeMeasured(Data,Event,&Estimate) : Forward(Data,Event);
+        Ok=(Measure || Trace.StartedMs) ? MdoSessionEventBridgeMeasured(Data,Event,
+            Measure ? &Estimate : NULL,Trace.StartedMs ? &Trace : NULL) : Forward(Data,Event);
         if(Ok)break;
         /* Only the known, owned bridge promises idempotent display appends.
          * User callbacks may have effects and must not be replayed here. */
@@ -2681,7 +2716,7 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     xrtMutexLock(Owner->InstanceLock);
     Info->InputTokens = Owner->InputTokens;
     Info->OutputTokens = Owner->OutputTokens;
-    if (Size >= sizeof(*Info) && Info->Run.uRunId == Owner->ProgressRunId) {
+    if (Size >= offsetof(MdoAgentRunInfo, TurnRetryBase) && Info->Run.uRunId == Owner->ProgressRunId) {
         Info->AgentTurns = Owner->LiveTurns;
         Info->ModelCalls = Owner->LiveModels;
         Info->ToolCalls = Owner->LiveTools;
@@ -2690,6 +2725,11 @@ bool MdoAgentRunGetInfo(const MdoAgentRun* Run, MdoAgentRunInfo* Info)
     Info->TurnCalls = Owner->TaskCalls;
     Info->TurnRetries = Owner->Turn.Retries;
     Info->TurnStreamRetries = Owner->Turn.StreamRetries;
+    if (Size >= sizeof(*Info)) {
+        Info->TurnRetryBase = Owner->Turn.RetryBase;
+        Info->TurnAutomaticBase = Owner->Turn.AutomaticBase;
+        Info->TurnChildStreams = Owner->Turn.ChildStreams;
+    }
     Info->TurnArgumentCorrections = Owner->Turn.ArgumentCorrections;
     Info->TurnTokens = Owner->Turn.Tokens;
     Info->TurnEstimatedTokens = Owner->Turn.EstimatedTokens;

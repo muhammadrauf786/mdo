@@ -45,6 +45,7 @@ bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
     memset(Turn,0,sizeof(*Turn));
     uint64 Version, Calls, Limit, Resumes, Automatic;
     uint64 Retries = 0, StreamRetries = 0, ArgumentCorrections = 0, TokenLimit = 0;
+    uint64 RetryBase = 0, AutomaticBase = 0, ChildStreams = 0;
     bool Ok = Data && MdoTurnNumber(Data, "version", &Version) && Version == 1u &&
         MdoTurnText(Data, "id", Turn->Id, sizeof(Turn->Id)) &&
         MdoTurnText(Data, "run", Turn->Attempt, sizeof(Turn->Attempt)) &&
@@ -70,6 +71,12 @@ bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
              MdoTurnNumber(Data, "token_limit", &TokenLimit) && TokenLimit <= 1000000000u)) &&
         MdoTurnNumber(Data, "resumes", &Resumes) && Resumes < UINT32_MAX &&
         MdoTurnNumber(Data, "automatic", &Automatic) && Automatic <= Resumes &&
+        ((!xrtValueObjectGet(Data, XRT_STR_LITERAL("retry_base")) &&
+          !xrtValueObjectGet(Data, XRT_STR_LITERAL("automatic_base")) &&
+          !xrtValueObjectGet(Data, XRT_STR_LITERAL("child_streams"))) ||
+            (MdoTurnNumber(Data, "retry_base", &RetryBase) && RetryBase <= Retries &&
+             MdoTurnNumber(Data, "automatic_base", &AutomaticBase) && AutomaticBase <= Automatic &&
+             MdoTurnNumber(Data, "child_streams", &ChildStreams) && ChildStreams <= StreamRetries)) &&
         MdoTurnNumber(Data, "retry_at", &Turn->RetryAt) &&
         MdoTurnNumber(Data, "sequence", &Turn->Sequence) &&
         (!xrtValueObjectGet(Data, XRT_STR_LITERAL("first_event")) ||
@@ -91,6 +98,9 @@ bool MdoTurnDecode(const xvalue* Data, MdoTurnRecovery* Turn)
     Turn->TokenLimit = (uint32)TokenLimit;
     Turn->Resumes = (uint32)Resumes;
     Turn->Automatic = (uint32)Automatic;
+    Turn->RetryBase = (uint32)RetryBase;
+    Turn->AutomaticBase = (uint32)AutomaticBase;
+    Turn->ChildStreams = (uint32)ChildStreams;
     return true;
 }
 
@@ -142,12 +152,14 @@ static int MdoTurnEncode(const MdoTurnRecovery* Turn, char Buffer[1024])
         "\"action\":\"%s\",\"reason\":\"%s\",\"calls\":%u,\"limit\":%u,"
         "\"tokens\":%llu,\"estimated_tokens\":%llu,\"token_limit\":%u,"
         "\"attempt_raw\":%llu,\"attempt_effective\":%llu,\"attempt_unknown\":%llu,"
+        "\"retry_base\":%u,\"automatic_base\":%u,\"child_streams\":%u,"
         "\"retries\":%u,\"stream_retries\":%u,\"argument_corrections\":%u,\"resumes\":%u,\"automatic\":%u,\"retry_at\":%llu,\"sequence\":%llu,\"first_event\":%llu,\"guard\":\"%s\"%s%s%s}\n",
         Turn->Id, Turn->Attempt, Turn->State, Turn->Action, Turn->Reason,
         Turn->Calls, Turn->Limit, (unsigned long long)Turn->Tokens,
         (unsigned long long)Turn->EstimatedTokens, Turn->TokenLimit,
         (unsigned long long)Turn->Usage.Raw, (unsigned long long)Turn->Usage.Effective,
         (unsigned long long)Turn->Usage.Unknown,
+        Turn->RetryBase, Turn->AutomaticBase, Turn->ChildStreams,
         Turn->Retries, Turn->StreamRetries, Turn->ArgumentCorrections, Turn->Resumes, Turn->Automatic,
         (unsigned long long)Turn->RetryAt, (unsigned long long)Turn->Sequence, (unsigned long long)Turn->EventFloor, Turn->Guard,
         Turn->Repeat[0] ? ",\"repeat\":\"" : "", Turn->Repeat, Turn->Repeat[0] ? "\"" : "");
@@ -231,7 +243,7 @@ static void MdoTurnSchedule(MdoSession* Session, const MdoSessionInfo* Info,
     /* Never resubmit a pending upstream operation or an uncertain timeout.
      * Retained requests already own their transport retries. */
     if (strcmp(Turn->Action, "retry_model") || !Turn->Sequence ||
-        (Turn->Limit && Turn->Calls >= Turn->Limit) || Turn->Automatic >= 3u ||
+        (Turn->Limit && Turn->Calls >= Turn->Limit) || Turn->Automatic - Turn->AutomaticBase >= 3u ||
         (Turn->TokenLimit && Turn->Tokens >= Turn->TokenLimit) ||
         !MdoTurnCanRetry(Turn, MdoRecoveryRetryLimit()) ||
         Model->tDiagnostics.bModelDataDelivered ||
@@ -256,7 +268,7 @@ static void MdoTurnSchedule(MdoSession* Session, const MdoSessionInfo* Info,
             !strcmp(Turn->Guard, Initial) &&
             MdoAgentRecoverySnapshotToken(Snapshot, true, Turn->Sequence, Page.Epoch, Token) &&
             MdoTurnGuard(Agent, Token, Changed ? Info : NULL, Turn->Guard)) {
-            uint64 Delay = 15000u << (2u * Turn->Automatic);
+            uint64 Delay = 15000u << (2u * (Turn->Automatic - Turn->AutomaticBase));
             /* Spread simultaneous reconnects without weakening Retry-After. */
             Delay += ((uint64)(uint8)Turn->Guard[0] * 31u + (uint8)Turn->Guard[1]) % 1500u;
             if (Delay < Model->tDiagnostics.uRetryAfterMs) Delay = Model->tDiagnostics.uRetryAfterMs;
@@ -276,7 +288,7 @@ bool MdoTurnScheduled(const MdoTurnRecovery* Turn)
     return Turn->RetryAt && Turn->Sequence && strlen(Turn->Guard) == 64u &&
         !strcmp(Turn->State, "waiting") && !strcmp(Turn->Action, "retry_model") &&
         (!Turn->TokenLimit || Turn->Tokens < Turn->TokenLimit) &&
-        Turn->Automatic < 3u && MdoTurnCanRetry(Turn, MdoRecoveryRetryLimit()) && (!Turn->Limit || Turn->Calls < Turn->Limit);
+        Turn->Automatic - Turn->AutomaticBase < 3u && MdoTurnCanRetry(Turn, MdoRecoveryRetryLimit()) && (!Turn->Limit || Turn->Calls < Turn->Limit);
 }
 
 static bool MdoTurnBegin(MdoRunInfo* Run, MdoAgentSession* Agent, const MdoRunStartOptions* Options, xwork_error* Error)

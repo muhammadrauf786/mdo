@@ -52,7 +52,21 @@ class Provider(BaseHTTPRequestHandler):
             assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
         self.calls[key] += 1
         n = self.calls[key]
-        if key.startswith('stream-') and (key != 'stream-once' or n == 1):
+        if key in ('stream-stall','stream-wrapped') and n==1:
+            # The forwarder started an output item, but never sent text.
+            raw = b'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg","content":[]}}\n\n'
+            if key == 'stream-wrapped':
+                raw += b'data: {"type":"response.failed","response":{"error":{"type":"api_error","code":"server_error","message":"private-fixture-detail"}}}\n\n'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream')
+            self.send_header('Content-Length', str(len(raw) + (100 if key=='stream-stall' else 0)))
+            self.end_headers()
+            self.wfile.write(raw)
+            self.wfile.flush()
+            if key=='stream-stall':
+                time.sleep(6)  # fixture supplier timeout is 5 seconds
+            return
+        if key.startswith('stream-') and (key not in ('stream-once','stream-stall','stream-wrapped') or n == 1):
             assert 'unfinished-draft' not in str(request)
             raw = b'data: {"type":"response.output_text.delta","delta":"unfinished-draft"}\n\n'
             self.send_response(200)
@@ -243,10 +257,19 @@ def check_retry_limit(port):
         api(port, 'PATCH', '/api/v1/settings/settings',
             dict(schema_version=1, patch=dict(agent=dict(recovery_retries=value))), headers['etag'])
     retries(1)
-    run, _ = api(port, 'POST', create(port) + '/runs', dict(prompt='spent'))
+    path = create(port)
+    run, _ = api(port, 'POST', path + '/runs', dict(prompt='spent'))
     exhausted = terminal(port, run)
     assert exhausted['turn_calls'] == Provider.calls['spent'] == 2, exhausted
     assert exhausted['turn_retries'] == 1 and not exhausted['turn_retry_at'], exhausted
+    events, _ = api(port, 'GET', path + '/events?after=0&limit=32')
+    error = next(e for e in events['items'] if e['kind']=='error')
+    trace = error['model_failure']['retry']
+    assert trace['code']=='server_error' and trace['ordinary_left']==0, trace
+    assert trace['decision']=='ordinary_exhausted' and len(trace['local_id'])==32, trace
+    assert any(t.get('decision')=='retry_wait' and t['ordinary_left']==1 and
+               t['local_id']==trace['local_id'] for t in
+               (e.get('model_failure',{}).get('retry',{}) for e in events['items'])), events
     run, _ = api(port, 'POST', create(port) + '/runs', dict(prompt='timed'))
     first = terminal(port, run)
     assert first['turn_retry_at'] and Provider.calls['timed'] == 1, first
@@ -303,6 +326,19 @@ def check_streams(port, home):
     _, done = submit('stream-once')
     assert done['turn_retries'] == 0 and done['turn_stream_retries'] == 1, done
     assert done['turn_state'] == 'completed' and Provider.calls['stream-once'] == 2, done
+    for key in ('stream-stall','stream-wrapped'):
+        path, done = submit(key)
+        assert done['turn_state']=='completed' and Provider.calls[key]==2, done
+        assert done['turn_retries']==0 and done['turn_stream_retries']==1, done
+        events, _ = api(port, 'GET', path + '/events?after=0&limit=32')
+        assert 'private-fixture-detail' not in str(events)
+        f = next(e['model_failure'] for e in events['items'] if e.get('model_failure'))
+        assert f['progress']=='none' and f['retry']['decision']=='stream_wait', f
+        assert f['retry']['stream_left']==1 and f['retry']['ordinary_left']==0, f
+        if key=='stream-wrapped':
+            assert f['retry']['code']=='server_error' and f['retry']['type']=='api_error', f
+        else:
+            assert f['duration_ms']>=4800 and f['response_status']==200, f
     path, failed = submit('stream-cut')
     assert failed['recovery_reason'] == 'stream_exhausted' and not failed['turn_retry_at'], failed
     view, _ = api(port, 'GET', path + '/recovery')
@@ -312,6 +348,9 @@ def check_streams(port, home):
     failure = error['model_failure']
     assert failure['request_id'] == 'req-stream-cut-2' and failure['reason'] == 'stream_exhausted', error
     assert failure['response_status'] == 200 and failure['progress'] == 'text', error
+    assert failure['retry']['stream_left']==0 and failure['retry']['decision']=='stream_exhausted', error
+    assert len({e['model_failure']['retry']['local_id'] for e in events['items']
+                if e.get('model_failure',{}).get('retry')})==2, events
     run, _ = api(port, 'POST', path + '/resume',
                  dict(turn_run_id=view['turn_run_id'], recovery_token=view['recovery_token'], decisions=[]))
     again = terminal(port, run)

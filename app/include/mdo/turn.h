@@ -35,7 +35,8 @@ typedef struct MdoTurnRecovery {
     char Reason[64];
     uint32 Calls;
     uint32 Retries; /* reserved model retries and corrected generations */
-    uint32 StreamRetries; /* replacements shared by this turn and its children */
+    uint32 StreamRetries; /* aggregate replacements, for accounting */
+    uint32 RetryBase, AutomaticBase, ChildStreams;
     uint32 ArgumentCorrections; /* at most one rejected batch per logical turn */
     uint32 Limit;
     uint64 Tokens, EstimatedTokens;
@@ -50,10 +51,16 @@ typedef struct MdoTurnRecovery {
     uint64 EventFloor; /* first journal event of this logical turn */
 } MdoTurnRecovery;
 
-/* Restarting the worker must never replenish the automatic budget. */
+/* Only a committed response can replenish the ordinary retry budget. */
+static inline uint64 MdoTurnRetryStreak(const MdoTurnRecovery* Turn)
+{
+    return (uint64)(Turn->Retries - Turn->RetryBase) +
+        (Turn->Automatic - Turn->AutomaticBase);
+}
+
 static inline bool MdoTurnCanRetry(const MdoTurnRecovery* Turn, uint32 Limit)
 {
-    return (uint64)Turn->Retries + Turn->Automatic < Limit;
+    return MdoTurnRetryStreak(Turn) < Limit;
 }
 
 typedef bool (*MdoTurnSaveFn)(cstr Project, cstr Session, const MdoTurnRecovery* Turn);

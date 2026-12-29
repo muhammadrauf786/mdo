@@ -70,6 +70,8 @@ class Gateway(BaseHTTPRequestHandler):
             else:
                 assert last['role'] == 'tool' and last['tool_call_id'] == 'once'
                 assert 'read-once' in str(last['content'])
+        if name in ('tool','after-tool') and self.server.before_each and len(posts)==1:
+            return self.reply(b'{"error":{"code":"service_unavailable"}}', status=503)
         if name == 'tool' or (name == 'split-batch' and len(posts) == 2):
             call = dict(id='once', type='function',
                         function=dict(name='read', arguments=json.dumps(dict(path='once.txt'))))
@@ -79,7 +81,7 @@ class Gateway(BaseHTTPRequestHandler):
                                               choices=[choice])).encode())
         if name == 'after-tool':
             assert last['tool_call_id'] == 'once' and 'read-once' in str(last['content'])
-            if len(posts) == 1:
+            if len(posts) == 1 or self.server.before_each:
                 self.server.tool_body = request
             else:
                 assert self.server.tool_body == request
@@ -132,6 +134,7 @@ def run(host, ordinary, stream, names):
     with ThreadingHTTPServer(('127.0.0.1', 0), Gateway) as peer, \
             tempfile.TemporaryDirectory(prefix='mdo-stream-') as temp:
         peer.posts = defaultdict(list)
+        peer.before_each = ordinary == 1 and 'tool' in names
         peer.probes = []
         threading.Thread(target=peer.serve_forever, daemon=True).start()
         try:
@@ -171,6 +174,11 @@ def run(host, ordinary, stream, names):
         row, = [r for r in rows if r.get('case') == name]
         assert row['acquired'] == row['released']
         posts = peer.posts['after-tool' if name == 'tool' else name]
+        if name == 'tool' and peer.before_each:
+            assert len(peer.posts['tool']) == len(posts) == 2 and row['result']=='0', row
+            assert len(set(peer.posts['tool']+posts)) == 2 and row['attempts']=='4'
+            assert detail['ordinary']=='2' and detail['streams']=='0' and detail['tools']=='1'
+            continue
         if name == 'split-batch':
             assert len(posts) == len(set(posts)) == 3 and all(posts) and row['result'] == '0', row
             assert detail['streams'] == detail['ordinary'] == '0'
@@ -187,7 +195,7 @@ def run(host, ordinary, stream, names):
         if name == 'hook-stop':
             assert len(posts) == 1 and row['result'] == '-2' and detail['resets'] == '0'
             continue
-        if name == 'heartbeat':
+        if name == 'heartbeat' and not stream:
             assert len(posts) == 1 and row['kind'] == 'timeout' and detail['cause'] == 'stream_timeout'
             assert detail['progress'] == 'text' and 900 <= int(detail['total']) - int(detail['last']) < 1500
             continue
@@ -207,6 +215,8 @@ def run(host, ordinary, stream, names):
         if name == 'arguments':
             assert detail['progress'] == 'tool' and int(detail['last']) > 1400
             assert int(detail['total']) - int(detail['last']) < 500
+        if name == 'heartbeat':
+            assert detail['progress'] == 'text' and int(detail['total']) - int(detail['last']) >= 900
     print('PASS', names)
 
 
@@ -216,5 +226,5 @@ if __name__ == '__main__':
     host = parser.parse_args().host.resolve()
     run(host, 0, None, ['before', 'during', 'tool', 'repeat', 'eof', 'hook-stop', 'resumed',
                         'service', 'empty', 'unsafe', 'heartbeat', 'arguments', 'split-batch'])
-    run(host, 1, 0, ['during', 'eof', 'service', 'empty'])
+    run(host, 1, 0, ['during', 'eof', 'service', 'empty', 'heartbeat','tool'])
     run(host, 0, 1, ['during', 'repeat'])

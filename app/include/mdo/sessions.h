@@ -15,8 +15,15 @@ typedef struct MdoModelInputEstimate {
     char ToolHash[17], SystemHash[17], McpHash[17], ToolChange[16];
     bool GoalPresent, GoalBound;
 } MdoModelInputEstimate;
+/* Only local identifiers, enumerated tags and pre-admission balances. */
+typedef struct MdoRetryTrace {
+    uint64 StartedMs; /* match a live attempt, never used as a stored identifier */
+    uint32 OrdinaryLeft, StreamLeft;
+    char LocalId[33], Code[40], Type[40], Decision[32];
+} MdoRetryTrace;
+const char* MdoSessionFailureTag(const char* Tag);
 bool MdoSessionEventBridgeMeasured(void* Data, const xwork_event* Event,
-    const MdoModelInputEstimate* Estimate);
+    const MdoModelInputEstimate* Estimate, const MdoRetryTrace* Retry);
 
 /* A process receipt is JSON embedded in a JSONL string. Allow for a
  * second escaping pass without enlarging ordinary streamed text. */
@@ -181,6 +188,7 @@ typedef struct MdoModelFailureInfo {
     int32 TransportStatus, SystemError;
     uint32 ResponseStatus;
     uint64 DurationMs, TimeoutMs, LastProgressMs;
+    MdoRetryTrace Retry;
 } MdoModelFailureInfo;
 
 bool MdoSessionWriteModelFailure(xvalue* Object, const MdoModelFailureInfo* Failure);

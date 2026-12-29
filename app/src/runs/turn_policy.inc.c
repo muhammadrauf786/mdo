@@ -66,7 +66,7 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
     }
     if (Error->eCode == XWORK_ERROR_MODEL) {
         cstr Kind = MdoModelErrorKind(&Error->tModelError);
-        cstr Reason=MdoModelStreamReason(Error->tModelError.eCode,&Error->tModelError.tDiagnostics,Turn->StreamRetries);
+        cstr Reason=MdoModelStreamReason(Error->tModelError.eCode,&Error->tModelError.tDiagnostics,Turn->StreamRetries-Turn->ChildStreams);
         if (Reason && (!strcmp(Kind,"network") || !strcmp(Kind,"invalid_response"))) {
             MdoTurnDisposition(Turn,"waiting","retry_model",Reason);
             return;

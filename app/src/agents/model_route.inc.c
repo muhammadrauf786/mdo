@@ -7,8 +7,24 @@ typedef struct MdoAgentModelLease {
     char* Extra;
     xwork_model_attempt_kind Kind;
     bool Root, Summary, Reserved, Online, TimerAttempt, Exchanged;
-    uint64 Input, Output;
+    uint64 Input, Output, Deadline;
 } MdoAgentModelLease;
+
+/* InstanceLock protects admission and the matching settlement. Native
+ * agents without a product instance still have xwork's per-agent cap. */
+static bool MdoAgentsCanRetry(const MdoAgentModelLease* Lease, uint32 Limit)
+{
+    if (Lease->Summary) return Limit!=0;
+    if (Lease->Root) return MdoTurnCanRetry(&Lease->Owner->Turn,Limit);
+    return Lease->Instance ? Lease->Instance->RetryStreak<Limit : Limit!=0;
+}
+
+static uint32 MdoAgentsStreamUsed(const MdoAgentModelLease* Lease)
+{
+    const MdoTurnRecovery* Turn=&Lease->Owner->Turn;
+    return Lease->Root ? Turn->StreamRetries-Turn->ChildStreams :
+        Lease->Instance ? Lease->Instance->StreamRetries : 0u;
+}
 
 static bool MdoAgentsRouteError(xllm_error* Error, cstr Code, cstr Message)
 {
@@ -82,10 +98,10 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
     if (Repair && Turn->ArgumentCorrections) {
         /* Another agent may have claimed the turn's correction meanwhile. */
         MdoAgentsRouteError(Error,"argument_correction_limit","Tool argument correction already used.");
-    } else if (Stream && Turn->StreamRetries>=StreamLimit) {
+    } else if (Stream && MdoAgentsStreamUsed(Lease)>=StreamLimit) {
         MdoAgentsRouteError(Error,"stream_retry_limit","Draft replacement budget exhausted for this turn.");
         Error->eCode=XLLM_ERROR_LIMIT;
-    } else if (Retry && !MdoTurnCanRetry(Turn,RetryLimit)) {
+    } else if (Retry && !MdoAgentsCanRetry(Lease,RetryLimit)) {
         MdoAgentsRouteError(Error,"retry_limit","Automatic retries exhausted for this turn.");
         Error->eCode=XLLM_ERROR_LIMIT;
     } else if (Owner->TaskCallLimit && Owner->TaskCalls>=Owner->TaskCallLimit)
@@ -97,8 +113,14 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
         MdoTurnRecovery Next=*Turn;
         Next.Calls=Owner->TaskCalls;
         if (Next.Calls<UINT32_MAX) ++Next.Calls;
-        if (Retry && Next.Retries<UINT32_MAX) ++Next.Retries;
-        if (Stream) ++Next.StreamRetries;
+        if (Retry && Next.Retries<UINT32_MAX) {
+            ++Next.Retries;
+            if (!Lease->Root || Lease->Summary) ++Next.RetryBase;
+        }
+        if (Stream && Next.StreamRetries<UINT32_MAX) {
+            ++Next.StreamRetries;
+            if (!Lease->Root) ++Next.ChildStreams;
+        }
         if (Repair) ++Next.ArgumentCorrections;
         Next.Limit=Owner->TaskCallLimit;
         Next.Tokens=MdoTokenSum(Next.Tokens,Total);
@@ -108,6 +130,10 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
             Decision=XWORK_MODEL_STORAGE_UNAVAILABLE;
         } else {
             *Turn=Next;
+            if (Instance && !Lease->Root && !Lease->Summary) {
+                if (Retry) ++Instance->RetryStreak;
+                if (Stream) ++Instance->StreamRetries;
+            }
             Owner->TaskCalls=Next.Calls;
             Lease->Reserved=true;
             Lease->Input=View->uDemandTokens;
@@ -134,7 +160,7 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
     return Decision;
 }
 
-static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchanged,
+static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Exchanged,
     xwork_model_failure* Failure)
 {
     MdoAgentModelLease* Lease=Data;
@@ -156,7 +182,7 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
         MdoAgentOwner* Owner=Lease->Owner;
         uint32 Limit=MdoRecoveryRetryLimit();
         xrtMutexLock(Owner->InstanceLock);
-        bool Available=MdoTurnCanRetry(&Owner->Turn,Limit) &&
+        bool Available=MdoAgentsCanRetry(Lease,Limit) &&
             (!Owner->TaskCallLimit || Owner->TaskCalls<Owner->TaskCallLimit);
         xrtMutexUnlock(Owner->InstanceLock);
         if (!Available || Error->tDiagnostics.bModelDataDelivered ||
@@ -186,20 +212,20 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     /* A replacement draft is a new, budgeted generation. Its interrupted
      * predecessor already has a receipt. Only xwork may decide to discard it,
      * before a tool is dispatched. Never rotate a key on ambiguous upload. */
-    if (Exchanged && (Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+    bool Stalled=Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft;
+    if (Exchanged && (Stalled || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
         (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered))) {
         if (!Lease->Summary) {
             if (Failure->eMode!=XWORK_MODEL_RETRY_DEFAULT) return;
             if ((!Error->tDiagnostics.bModelDataDelivered && Lease->Online) ||
-                (strcmp(Kind,"network") && strcmp(Kind,"invalid_response"))) {
+                (!Stalled && strcmp(Kind,"network") && strcmp(Kind,"invalid_response"))) {
                 Failure->eMode=XWORK_MODEL_RETRY_DENY;
                 return;
             }
-            /* Check before announcing a retry, then reserve under the same
-             * lock as calls and tokens at admission. Children share this cap. */
+            /* Check before announcing a retry. Calls and tokens remain shared. */
             uint32 Limit=MdoStreamRetryLimit();
             xrtMutexLock(Lease->Owner->InstanceLock);
-            bool Allowed=Lease->Owner->Turn.StreamRetries<Limit;
+            bool Allowed=MdoAgentsStreamUsed(Lease)<Limit;
             xrtMutexUnlock(Lease->Owner->InstanceLock);
             Failure->eMode=Allowed ? XWORK_MODEL_RETRY_STREAM : XWORK_MODEL_RETRY_DENY;
             Failure->uStreamRetryLimit=Limit;
@@ -230,6 +256,60 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     }
     if (!strcmp(Action,"check_allowance") || !strcmp(Action,"check_account") ||
         !strcmp(Action,"check_request")) Failure->eMode=XWORK_MODEL_RETRY_DENY;
+    /* A resumed worker has fresh xwork counters but the same durable streak.
+     * Keep the actual upstream error instead of a wait followed by a local refusal. */
+    if (Failure->eMode==XWORK_MODEL_RETRY_DEFAULT && xllmErrorRetryable(Error)) {
+        uint32 Limit=MdoRecoveryRetryLimit();
+        xrtMutexLock(Lease->Owner->InstanceLock);
+        if (!MdoAgentsCanRetry(Lease,Limit)) Failure->eMode=XWORK_MODEL_RETRY_DENY;
+        xrtMutexUnlock(Lease->Owner->InstanceLock);
+    }
+}
+
+static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchanged,
+    xwork_model_failure* Failure)
+{
+    MdoAgentModelLease* L=Data;
+    MdoAgentOwner* O=L->Owner;
+    MdoRetryTrace T={0};
+    /* A typed upstream refusal may retire this ID during policy selection. */
+    cstr Id=L->Root ? O->RootRequestId : L->Instance ? L->Instance->ModelRequestId : NULL;
+    if (Id && strlen(Id)==32u && strspn(Id,"0123456789abcdef")==32u) memcpy(T.LocalId,Id,33);
+    MdoAgentsFailurePolicy(Data,Error,Exchanged,Failure);
+    if (!Exchanged || !Error->tDiagnostics.uStartedMs || (!L->Root && !L->Instance)) return;
+    T.StartedMs=Error->tDiagnostics.uStartedMs;
+    strcpy(T.Code,MdoSessionFailureTag(Error->sProviderCode));
+    strcpy(T.Type,MdoSessionFailureTag(Error->sProviderType));
+    uint32 Normal=MdoRecoveryRetryLimit(),Stream=MdoStreamRetryLimit();
+    bool Draft=Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+        (Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft) ||
+        (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered);
+    uint32 Delay=Error->tDiagnostics.uRetryAfterMs;
+    if (Delay<Failure->uMinimumDelayMs) Delay=Failure->uMinimumDelayMs;
+    cstr Action=MdoModelRecoveryAction(MdoModelErrorKind(Error));
+    xrtMutexLock(O->InstanceLock);
+    uint64 Used=L->Root ? MdoTurnRetryStreak(&O->Turn) : L->Instance->RetryStreak;
+    uint32 Streams=MdoAgentsStreamUsed(L);
+    T.OrdinaryLeft=Used<Normal ? Normal-(uint32)Used : 0;
+    T.StreamLeft=Streams<Stream ? Stream-Streams : 0;
+    cstr Decision="not_retryable";
+    if (O->TaskCallLimit && O->TaskCalls>=O->TaskCallLimit) Decision="task_call_limit";
+    else if (!strcmp(Action,"check_request")) Decision="check_request";
+    else if (Draft && !T.StreamLeft) Decision=Stream ? "stream_exhausted" : "stream_disabled";
+    else if (Failure->eMode==XWORK_MODEL_RETRY_DENY &&
+             (!strcmp(Action,"check_account") || !strcmp(Action,"check_allowance"))) Decision="provider_refusal";
+    else if (!T.OrdinaryLeft && !Draft && xllmErrorRetryable(Error))
+        Decision=Normal ? "ordinary_exhausted" : "ordinary_disabled";
+    else if (Delay>60000u) Decision="retry_after_limit";
+    else if (L->Deadline && L->Deadline!=XLLM_DEADLINE_NEVER &&
+             xllmClockUs()+(uint64)(Delay?Delay:100u)*1000u>=L->Deadline) Decision="deadline";
+    else if (Failure->eMode==XWORK_MODEL_RETRY_DENY) Decision="policy_denied";
+    else if (!Draft && Error->tDiagnostics.bModelDataDelivered) Decision="unclassified_stream";
+    else if (Draft || xllmErrorRetryable(Error)) Decision="eligible";
+    strcpy(T.Decision,Decision);
+    if (L->Root) O->RootTrace=T;
+    else L->Instance->RetryTrace=T;
+    xrtMutexUnlock(O->InstanceLock);
 }
 
 static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
@@ -263,6 +343,13 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
         }
         Turn->Tokens=MdoTokenSum(Turn->Tokens>=Reserved?Turn->Tokens-Reserved:0,Used);
         Turn->EstimatedTokens=MdoTokenSum(Turn->EstimatedTokens,Estimated);
+        /* The reservation included maximum output. Classify a token stop
+         * only after replacing it with the settled use. */
+        if (Owner->TaskTokenLimit && Turn->Tokens>=Owner->TaskTokenLimit && Error) {
+            MdoRetryTrace* T=Lease->Root ? &Owner->RootTrace : Lease->Instance ? &Lease->Instance->RetryTrace : NULL;
+            if (T && T->StartedMs && T->StartedMs==Error->tDiagnostics.uStartedMs &&
+                !strcmp(T->Decision,"eligible")) strcpy(T->Decision,"task_token_limit");
+        }
         /* One receipt per route release, covering children, corrections,
          * compaction and failed attempts that returned billable usage. */
         if (Usage) {
@@ -298,14 +385,22 @@ static bool MdoAgentsAcquireModel(void* Data,const xwork_model_attempt* Attempt,
     Lease->Root=Attempt->pAgent==Owner->RootAgent;
     Lease->Summary=Attempt->ePurpose==XWORK_MODEL_SUMMARY;
     Lease->Kind=Attempt->eKind;
+    Lease->Deadline=Attempt->uDeadline;
     Route->Release=MdoAgentsReleaseModel;
     Route->OnFailure=MdoAgentsModelFailure;
     Route->pLease=Lease;
     xrtMutexLock(Owner->InstanceLock);
-    if (Lease->Root) Owner->ModelWait=NULL;
+    if (Lease->Root) {
+        Owner->ModelWait=NULL;
+        Owner->RootTrace.StartedMs=0;
+    }
     for (MdoAgentInstance* I=Owner->Instances;I;I=I->Next)
         if (I->Agent==Attempt->pAgent) { Lease->Instance=I; break; }
     MdoAgentInstance* Instance=Lease->Instance;
+    if (Instance) {
+        Instance->ModelAgentId=Attempt->uAgentId;
+        Instance->RetryTrace.StartedMs=0;
+    }
     const MdoAgentResolvedModel* Model=Instance ? &Instance->Model : Lease->Root ? &Owner->RootModel : NULL;
     uint64 Left=Owner->TaskTokenLimit ?
         (Owner->Turn.Tokens<Owner->TaskTokenLimit ? Owner->TaskTokenLimit-Owner->Turn.Tokens : 0) : UINT64_MAX;

@@ -112,6 +112,7 @@ static xwork_result MdoAgentsLifecyclePrepare(MdoAgentOwner* Owner,MdoAgentInsta
     Native->pRunData=Active;
     xrtMutexLock(Owner->InstanceLock);
     Active->Next=Owner->ActiveFrames;
+    Instance->RetryStreak=Instance->StreamRetries=0;
     Owner->ActiveFrames=Active;
     xrtMutexUnlock(Owner->InstanceLock);
     MdoModuleAgentSetMemberContext(Native->pAgent,NULL,0,Owner->Namespace,Owner->MemberId);
