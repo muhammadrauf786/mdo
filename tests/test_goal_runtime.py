@@ -28,6 +28,12 @@ def check(host):
     goal_actions = {}
     goal_schemas = []
     natural_prompt = "开启一项长期任务，"
+    goal_requests = {
+        "我希望继续沿着这个项目学习。\n这是一项长期任务，接下来你可以持续不断的推进这个目标。":
+            "这是一项长期任务，接下来你可以持续不断的推进这个目标。",
+        "Please examine this project. Keep this as an ongoing objective until the checks pass. Use local tests.":
+            "Keep this as an ongoing objective until the checks pass.",
+    }
     invalid_creates = {
         "invalid result": ({"result": "complete"}, "Use goal.update with evidence"),
         "invalid field": ({"evidence": "Not recorded yet"}, "goal.create does not accept field 'evidence'"),
@@ -57,8 +63,9 @@ def check(host):
             if current["role"] == "user":
                 if goal_tool:
                     goal_actions[content] = goal_tool["parameters"]["properties"]["action"]
-                if content.startswith(natural_prompt) and goal_tool:
+                if (content.startswith(natural_prompt) or content in goal_requests) and goal_tool:
                     arguments = dict(action="create", objective="Natural goal fixture",
+                                     user_request=goal_requests.get(content, natural_prompt.rstrip("，")),
                                      criteria="Fixture acceptance criteria", next_step="Run the first fixture",
                                      result="progress")
                     case = invalid_creates.get(content.removeprefix(natural_prompt))
@@ -66,6 +73,11 @@ def check(host):
                         arguments.update(case[0])
                 elif content == "ordinary fixture":
                     arguments = dict(action="create", objective="Must not start")
+                elif content == "invented permission fixture":
+                    arguments = dict(action="create", objective="Must not start",
+                                     user_request=next(iter(goal_requests.values())))
+                elif content == "empty goal fixture":
+                    arguments = dict(action="get")
                 elif "same proof fixture" in content and goal_tool:
                     n = sum("same proof fixture" in text for text, _ in calls)
                     arguments = dict(action="update", generation=1, result="progress",
@@ -306,6 +318,26 @@ def check(host):
                     events = call("GET", complete + "/events")[0]["data"]["items"]
                     markers = [item for item in events if item.get("goal_continuation")]
                     assert len(markers) == 1 and markers[0]["text"] == "", markers
+
+                    for prompt in goal_requests:
+                        path = session("Goal instruction after context")
+                        call("POST", path + "/runs", {"prompt": prompt}, 202)
+                        started = wait_for(lambda: tool_result(path), "Missing inline goal")
+                        assert started["success"], started
+                        settled = wait_for(lambda: state(path, "blocked"), "Inline goal did not continue")
+                        # Creation and its reply share round one, followed
+                        # by two idle continuations. Four requests cost 60.
+                        assert settled["rounds"] == 3 and settled["reason"] == "no_progress", settled
+                        assert settled["tokens"] == 60, settled
+                    for prompt in ("invented permission fixture", "empty goal fixture"):
+                        path = session("No current long task instruction")
+                        call("POST", path + "/runs", {"prompt": prompt}, 202)
+                        result = wait_for(lambda: tool_result(path), "Missing goal response")
+                        if prompt == "empty goal fixture":
+                            assert result["success"] and "poll" in json.loads(result["text"])["hint"], result
+                        else:
+                            assert not result["success"] and "user_request" in result["text"], result
+                        assert state(path, "none")["generation"] == 0
 
                     # The goal owner must survive a long history suffix. Add
                     # child events to the isolated journal after shutdown so

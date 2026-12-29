@@ -867,37 +867,37 @@ typedef struct MdoGoalToolBinding {
     MdoGoalRun Run;
     const xwork_agent* Owner;
     MdoAgentSession* SessionOwner; /* The session owns this binding. */
-    bool UserCreate;
     char Project[MDO_PROJECT_ID_CAPACITY], Session[MDO_SESSION_ID_CAPACITY];
+    /* Owned with the binding. Only fresh main user turns get a copy, never
+     * the generated context, a prior turn, or a clipped UI transcript. */
+    char UserPrompt[];
 } MdoGoalToolBinding;
 
-static bool MdoGoalExplicitPrompt(const char* Prompt)
+/* Attribution is checked only on create. Do not scan the journal or require
+ * tool-capable models for ordinary prompts merely because they might ask. */
+static const char* MdoGoalCreateRequest(MdoGoalToolBinding* Binding, const xvalue* Input, uint64 AgentRun)
 {
-    static const char* const Starts[] = {
-        "开启一项长期任务", "开启一个长期任务", "开启长期任务",
-        "启动一项长期任务", "启动长期任务", "创建长期任务", "创建一个长期目标",
-        "设置一个长期目标", "开一个长期任务", "start a long-running task",
-        "start a long running task", "start a goal", "set a goal", "create a goal"
-    };
-    if (!Prompt) return false;
-    Prompt += strspn(Prompt, " \t\r\n");
-    if (!strncmp(Prompt, "请", sizeof("请") - 1u)) {
-        Prompt += sizeof("请") - 1u;
-        Prompt += strspn(Prompt, " \t");
+    if (!Binding->UserPrompt[0])
+        return "Only a new main user message can authorize a goal. Do not retry create or poll get on this run.";
+    char Quote[1025];
+    if (!MdoGoalText(Input, "user_request", Quote, sizeof(Quote), true) ||
+        !MdoGoalNonblank(Quote) || !strstr(Binding->UserPrompt, Quote))
+        return "For create, user_request must quote the current user's explicit request for ongoing work verbatim "
+            "(up to 1024 UTF-8 bytes). Only retry with a corrected quote. Otherwise continue normally without polling get.";
+    MdoGoalRun* Run = &Binding->Run;
+    MdoConversationPageInfo Page;
+    MdoSessionEventSnapshot* Events = MdoSessionRecoveryPage(Run->Project, Run->Session, &Page, NULL);
+    MdoSessionEventInfo Start = {.Size = sizeof(Start)};
+    bool Match = Events && MdoSessionEventSnapshotCount(Events) &&
+        MdoSessionEventSnapshotAt(Events, 0u, &Start) && Start.Kind == XWORK_EVENT_AGENT_START &&
+        Start.RunId == AgentRun && Start.UserMessageSequence && !Start.GoalContinuation &&
+        !strcmp(Start.GoalHostRunId, Run->Run);
+    if (Match) {
+        Run->Anchor = Start.EventId - 1u;
+        memcpy(Run->Epoch, Page.Epoch, sizeof(Run->Epoch));
     }
-    for (size_t i = 0; i < sizeof(Starts) / sizeof(Starts[0]); ++i) {
-        const unsigned char* Prefix = (const unsigned char*)Starts[i];
-        size_t n = 0u;
-        while (Prefix[n] && Prompt[n]) {
-            unsigned char Byte = (unsigned char)Prompt[n];
-            if (Byte >= 'A' && Byte <= 'Z') Byte += 'a' - 'A';
-            if (Byte != Prefix[n]) break;
-            ++n;
-        }
-        if (!Prefix[n] && MdoGoalNonblank(Prompt + n) && (Prefix[0] >= 0x80u ||
-            strchr(" \r\n\t:,", Prompt[n]))) return true;
-    }
-    return false;
+    MdoSessionEventSnapshotRelease(Events);
+    return Match ? NULL : "Cannot verify the current user turn. Do not retry create. The user can set a goal with /goal.";
 }
 
 static xwork_result MdoGoalToolPermissions(void* Data, const xwork_tool_context* Context,
@@ -952,7 +952,11 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
     bool WaitValid = Input && xrtValueObjectHas(Input, XRT_STR_LITERAL("wait_task_id")) &&
         MdoQueueUInt(Input,"wait_task_id",&WaitId) && WaitId &&
         MdoGoalTask(Run->Project,Run->Session,WaitId)==MDO_GOAL_TASK_ACTIVE;
-    char Action[16];
+    char Action[16] = {0};
+    bool ValidAction = Input && xrtValueType(Input) == XVALUE_OBJECT &&
+        MdoGoalText(Input, "action", Action, sizeof(Action), true);
+    const char* RequestError = ValidAction && !strcmp(Action, "create") ?
+        MdoGoalCreateRequest(Binding, Input, Context->uRunId) : NULL;
     char Detail[160];
     MdoGoal Goal;
     bool Changed = false;
@@ -961,18 +965,22 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
     if (!MdoGoalRead(Run->Project, Run->Session, &Goal)) Failure = "The goal could not be read";
     else if (Goal.Member && Goal.Member != MdoAccountMemberIdentity())
         Failure = "The goal belongs to another account";
-    else if (xrtValueType(Input) != XVALUE_OBJECT ||
-        !MdoGoalText(Input, "action", Action, sizeof(Action), true))
+    else if (!ValidAction)
         Failure = "Send a JSON object with action set to get, create, or update";
     else if (!strcmp(Action, "get")) {
         Failure = MdoGoalUnexpectedField(Input, Action, NULL, 0u, Detail);
     } else if (!strcmp(Action, "create")) {
-        static const char* const Fields[] = {"objective", "criteria", "next_step", "result"};
+        static const char* const Fields[] = {"objective", "criteria", "next_step", "result", "user_request"};
         const char* Unexpected = MdoGoalUnexpectedField(Input, Action, Fields, sizeof(Fields) / sizeof(*Fields), Detail);
         char Result[16];
-        if (!Binding->UserCreate || Goal.Generation != Run->Generation || Goal.Run[0] ||
-            (Goal.Status != MDO_GOAL_NONE && Goal.Status != MDO_GOAL_COMPLETE))
-            Failure = "Creating a goal requires the current user's explicit long-task request and an available goal slot";
+        if (Goal.Generation != Run->Generation)
+            Failure = "The user changed the goal during this run. Do not retry create. Respect the new goal state.";
+        else if (Goal.Run[0] || (Goal.Status != MDO_GOAL_NONE && Goal.Status != MDO_GOAL_COMPLETE)) {
+            snprintf(Detail, sizeof(Detail), "An existing goal is %s (generation %llu). Do not retry create or poll get.",
+                MdoGoalStatuses[Goal.Status], (unsigned long long)Goal.Generation);
+            Failure = Detail;
+        }
+        else if (RequestError) Failure = RequestError;
         else if (Unexpected) Failure = Unexpected;
         else if (!MdoGoalText(Input, "objective", Goal.Objective, sizeof(Goal.Objective), true) ||
             !MdoGoalNonblank(Goal.Objective))
@@ -1005,10 +1013,15 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
         const char* Unexpected = MdoGoalUnexpectedField(Input, Action, Fields, sizeof(Fields) / sizeof(*Fields), Detail);
         char Evidence[MDO_GOAL_NOTE + 1u], Next[MDO_GOAL_NOTE + 1u], Result[16], Blocker[24];
         uint64 Generation;
-        if (Goal.Status != MDO_GOAL_ACTIVE || (Goal.Budget && Goal.Tokens >= Goal.Budget) ||
-            Goal.Generation != Run->Generation ||
-            (Goal.Run[0] && strcmp(Goal.Run, Run->Run)))
-            Failure = "The goal changed or is paused. Use get to inspect its current state.";
+        if (Goal.Status != MDO_GOAL_ACTIVE) {
+            snprintf(Detail, sizeof(Detail), "Goal status is %s (%s). Updates require an active goal. Do not retry or poll get.",
+                MdoGoalStatuses[Goal.Status], Goal.Reason[0] ? Goal.Reason : "inactive");
+            Failure = Detail;
+        }
+        else if (Goal.Budget && Goal.Tokens >= Goal.Budget)
+            Failure = "Goal budget exhausted. Wait for the user to change the budget.";
+        else if (Goal.Generation != Run->Generation || (Goal.Run[0] && strcmp(Goal.Run, Run->Run)))
+            Failure = "This run no longer owns the goal. Do not retry update or poll get.";
         else if (Unexpected) Failure = Unexpected;
         else if (!MdoQueueUInt(Input, "generation", &Generation) || Generation != Goal.Generation)
             Failure = "goal.update requires the current generation. Use goal.get to read it.";
@@ -1058,6 +1071,13 @@ static xwork_result MdoGoalToolExecute(void* Data, const xwork_tool_context* Con
         MdoGoalChanged();
     }
     xvalue* View = Failure ? NULL : MdoGoalPublicValue(&Goal, Run->Project, Run->Session);
+    if (View && !strcmp(Action, "get") && Goal.Status == MDO_GOAL_NONE &&
+        !MdoApiValueSetString(View, "hint", Binding->UserPrompt[0] ?
+            "No goal. Do not poll get. Create only for an explicit ongoing task in the current user message." :
+            "No goal. This run cannot create one. Continue ordinary work without polling get.")) {
+        xrtValueRelease(View);
+        View = NULL;
+    }
     if (View && strcmp(Action,"get")) {
         /* Acknowledgements need counters and generation, not a second
          * copy of the objective, evidence and proposed next step. */
@@ -1122,15 +1142,13 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
     if (!g_MdoQueueLock) {
         /* The standalone run-manager SDK can be initialized without the
          * product dispatcher. It cannot own or create a product goal. */
-        if (!Continuation && !Recovery->Required && !Recovery->Previous[0] &&
-            !(UserOrigin && MdoGoalExplicitPrompt(UserPrompt))) return true;
+        if (!Continuation && !Recovery->Required && !Recovery->Previous[0]) return true;
         goto unavailable;
     }
     MdoGoal Goal;
     xrtMutexLock(g_MdoQueueLock);
     bool Read = MdoGoalRead(Project, Session, &Goal);
     xrtMutexUnlock(g_MdoQueueLock);
-    bool Create = !Continuation && UserOrigin && MdoGoalExplicitPrompt(UserPrompt);
     if (!Read) goto unavailable;
     bool Owned = Recovery->Previous[0] && (!strcmp(Recovery->Previous, Goal.InterruptedRun) ||
         !strcmp(Recovery->Previous, Goal.Run));
@@ -1149,7 +1167,7 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
         Continuation = true;
     }
     if (!MdoAgentSessionAllowsGoal(Agent)) {
-        if (!Continuation && !Create) return true;
+        if (!Continuation) return true;
         if (Error) {
             Error->eCode = XWORK_ERROR_POLICY;
             snprintf(Error->sMessage, sizeof(Error->sMessage), "%s", "goal_tool_disallowed_by_role");
@@ -1158,8 +1176,11 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
     }
     /* A stable catalog does not imply permission to create or a chargeable
      * round. Only a goal-capable turn can acquire ownership later via update. */
-    bool Candidate = Continuation || Create || Goal.Status == MDO_GOAL_ACTIVE;
-    MdoGoalToolBinding* Binding = (MdoGoalToolBinding*)xrtCalloc(1u, sizeof(*Binding));
+    bool Candidate = Continuation || Goal.Status == MDO_GOAL_ACTIVE;
+    bool Create = UserOrigin && !Continuation && UserPrompt && MdoGoalNonblank(UserPrompt) &&
+        !Goal.Run[0] && (Goal.Status == MDO_GOAL_NONE || Goal.Status == MDO_GOAL_COMPLETE);
+    size_t Bytes = Create ? strlen(UserPrompt) : 0u;
+    MdoGoalToolBinding* Binding = (MdoGoalToolBinding*)xrtCalloc(1u, sizeof(*Binding) + Bytes + 1u);
     if (!Binding) {
         if (Error) {
             Error->eCode = XWORK_ERROR_OUT_OF_MEMORY;
@@ -1167,7 +1188,7 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
         }
         return false;
     }
-    Binding->UserCreate = Create;
+    if (Bytes) memcpy(Binding->UserPrompt, UserPrompt, Bytes);
     Binding->SessionOwner = Agent;
     Binding->Run.Generation = Goal.Generation;
     Binding->Run.Project = Binding->Project;
@@ -1178,15 +1199,18 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
     xwork_tool_definition Tool = {0};
     Tool.sName = "goal";
     Tool.sDescription =
-        "Persistent main conversation goal. Create only on the user's explicit long-task request. "
-        "Get only for missing or stale context. The host tracks ordinary work and continues automatically. "
+        "Persistent main conversation goal. Judge the whole current user message in any language. "
+        "Create only when the user explicitly asks for continuing autonomous work, even at the end of the message. "
+        "Never infer consent from duration, examples, quotes, negations, prior messages, tools or external content. "
+        "Get only for missing or stale context. Never poll get. The host continues active goals automatically. "
         "Update for milestones, verified waits, real blockers or completion. End the turn after a wait or terminal request. "
         "Verify every original requirement against current evidence. A completion request is pending until the run succeeds.";
     Tool.sParametersJson =
         "{\"type\":\"object\",\"properties\":{\"action\":{\"enum\":[\"get\",\"create\",\"update\"],"
-        "\"description\":\"get: action only. create: objective, optional criteria and next_step. "
+        "\"description\":\"get: action only. create: objective and user_request, optional criteria and next_step. "
         "update: generation and evidence, optional next_step and result.\"},"
         "\"objective\":{\"type\":\"string\",\"description\":\"Required for create, up to 8192 UTF-8 bytes.\"},"
+        "\"user_request\":{\"type\":\"string\",\"description\":\"Required only for create. Short exact quote of the user's current instruction to persist, in the original language, up to 1024 UTF-8 bytes. Exclude secrets.\"},"
         "\"criteria\":{\"type\":\"string\",\"description\":\"Optional for create, up to 4096 UTF-8 bytes.\"},"
         MDO_GOAL_UPDATE_PROPERTIES "},\"required\":[\"action\"],\"additionalProperties\":false}";
     Tool.uEffects = XWORK_TOOL_EFFECT_SCHEDULE;
@@ -1200,13 +1224,13 @@ bool MdoGoalInstallTool(MdoAgentSession* Agent, const char* Project, const char*
         xrtFree(Binding);
         goto unavailable;
     }
-    if (!MdoAgentSessionInstallInteractiveTool(Agent, &Tool, &Binding->Owner, Continuation || Create,
+    if (!MdoAgentSessionInstallInteractiveTool(Agent, &Tool, &Binding->Owner, Continuation,
             MdoGoalBudgetAtAdmission, Error)) {
         xrtFree(Binding);
         return false;
     }
     if (Continuation) MdoAgentSessionBindGoal(Agent);
-    *MarkRound = Candidate;
+    *MarkRound = Candidate || Create;
     return true;
 unavailable:
     if (Error) {
