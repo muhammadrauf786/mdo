@@ -225,6 +225,28 @@ test("model completion alone cannot collapse a turn still awaiting a tool or fur
   assert.equal(conversationGroups(eventsToTimeline(events))[0].state, "running");
 });
 
+test("a durable main resume clears the preceding attempt's terminal state and preview", () => {
+  for (const last of ["agent_done", "error"]) {
+    const events = [
+      e(1, "agent_start", { user_message_sequence: 7, text: "Original" }),
+      e(2, "model_text_delta", { agent_turn: 1, text: "Old draft" }),
+      e(3, last, { success: false }),
+      e(4, "agent_start", { user_message_sequence: 0, agent_depth: 1 }),
+    ];
+    assert.equal(summarizeConversationEvents(events)[0].state, last === "error" ? "failed" : "cancelled");
+    events.push(e(5, "agent_start", { user_message_sequence: 0 }));
+    const [turn] = summarizeConversationEvents(events);
+    assert.equal(turn.state, "running");
+    assert.equal(turn.first_event_id, 1);
+    assert.equal(turn.question, "Original");
+    assert.equal(turn.answer, "");
+    events.push(e(6, "model_text_delta", { agent_turn: 1, text: "New" }));
+    assert.equal(summarizeConversationEvents(events)[0].answer, "New");
+    events.push(e(7, "agent_done", { success: true }));
+    assert.equal(summarizeConversationEvents(events)[0].state, "done");
+  }
+});
+
 test("resuming without a new user input summarizes only the last run's answer even if model turn IDs repeat", () => {
   const events = [e(1, "agent_start", { user_message_sequence: 1, text: "Original question" }),
     e(2, "model_text_delta", { agent_turn: 1, text: "Earlier partial answer" }),

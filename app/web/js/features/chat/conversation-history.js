@@ -33,7 +33,13 @@ export function summarizeConversationEvents(events) {
     if (!current) continue;
     current.end_event_id = event.event_id;
     if (event.agent_depth > 0) continue;
-    if (event.kind === "model_text_delta") {
+    if (event.kind === "agent_start" && !prompt && event.schema_version >= 3) {
+      // The question survives recovery. Its last attempt's state and preview
+      // do not, even when the restarted worker reuses both numeric ids.
+      current.state = "running";
+      current.answer = "";
+      modelTurn = null;
+    } else if (event.kind === "model_text_delta") {
       const call = `${event.run_id}:${event.agent_turn}`;
       if (call !== modelTurn) { current.answer = ""; modelTurn = call; }
       current.answer = (current.answer + (event.text ?? "")).slice(0, 200);
