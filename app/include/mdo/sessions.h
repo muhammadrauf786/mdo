@@ -442,6 +442,9 @@ void MdoSessionConversationPageNotice(MdoConversationPageInfo* Page,
 MdoSessionEventSnapshot* MdoSessionConversationPage(const char* ProjectId,
     const char* SessionId, uint64 Before, uint64 After, const char* Epoch,
     size_t Turns, MdoConversationPageInfo* Page, xwork_error* Error);
+/* Newest main attempt's start and terminal records, independent of UI paging. */
+MdoSessionEventSnapshot* MdoSessionRecoveryPage(const char* ProjectId,
+    const char* SessionId, MdoConversationPageInfo* Page, xwork_error* Error);
 /* Whole user turns with the same bounded text budget as display pages. */
 MdoSessionEventSnapshot* MdoSessionConversationTurnPageAt(const char* Project,
     const char* Session, uint64 Before, uint64 After, const char* Epoch,

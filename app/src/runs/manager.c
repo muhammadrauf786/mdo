@@ -286,8 +286,7 @@ static bool MdoRunsRecoveryTokenValid(MdoAgentSession* Agent,
     MdoConversationPageInfo Page = {0};
     MdoSessionEventSnapshot* Events;
 
-    Events = MdoSessionConversationPage(Options->ProjectId, Options->SessionId,
-        0u, 0u, NULL, 1u, &Page, Error);
+    Events = MdoSessionRecoveryPage(Options->ProjectId, Options->SessionId, &Page, Error);
     if (Events == NULL) return false;
     /* Use the same durable turn and epoch as the token. A session can also
      * contain ordinary turns interleaved with its long-running goal. */

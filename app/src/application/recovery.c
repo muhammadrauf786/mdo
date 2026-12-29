@@ -19,8 +19,7 @@ static bool MdoRecoveryInspectHistory(MdoRecoveryView* View)
     bool Started = false, Done = false, Succeeded = false, Failed = false, PersistenceFailed = false;
     size_t Index;
     memset(&Page, 0, sizeof(Page)); xworkErrorInit(&Error);
-    Events = MdoSessionConversationPage(Session->ProjectId, Session->Id,
-        0u, 0u, NULL, 1u, &Page, &Error);
+    Events = MdoSessionRecoveryPage(Session->ProjectId, Session->Id, &Page, &Error);
     if (!Events) { xrtClearError(); return false; }
     for (Index = 0u; Index < MdoSessionEventSnapshotCount(Events); ++Index) {
         MdoSessionEventInfo Event;

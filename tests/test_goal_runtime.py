@@ -307,6 +307,44 @@ def check(host):
                     markers = [item for item in events if item.get("goal_continuation")]
                     assert len(markers) == 1 and markers[0]["text"] == "", markers
 
+                    # The goal owner must survive a long history suffix. Add
+                    # child events to the isolated journal after shutdown so
+                    # both /recovery and /resume have to look past a UI page.
+                    long_goal = session("Long goal interrupted by provider")
+                    create(long_goal, "403 recovery goal fixture with long history", token_budget=30)
+                    held = wait_for(lambda: state(long_goal, "waiting"), "Missing provider failure")
+                    assert held["reason"] == "review_run" and held["tokens"] == 15, held
+                    process.kill()
+                    process.wait(timeout=15)
+                    journal = folder / "home/sessions/default" / long_goal.rsplit("/", 1)[-1] / "ui-events.jsonl"
+                    rows = [json.loads(row) for row in journal.read_bytes().splitlines()]
+                    child = next(row for row in rows if row["kind"] == 0)
+                    child.pop("goal_continuation", None)
+                    child.pop("goal_host_run_id", None)
+                    child.pop("context", None)
+                    with journal.open("ab") as stream:
+                        for offset in range(1, 111):
+                            event = dict(child, event_id=rows[-1]["event_id"] + offset, agent_depth=1,
+                                         user_message_sequence=0, text="Child input " + "x" * 2000)
+                            stream.write(json.dumps(event).encode() + b"\n")
+                    process = restart(None, log)
+                    suffix = call("GET", long_goal + f"/events?after={rows[-1]['event_id']}&limit=2")[0]["data"]
+                    assert len(suffix["items"]) == 2 and not suffix["history_lost"], suffix
+                    info = call("GET", long_goal + "/recovery")[0]["data"]
+                    assert info["resume_required"] and info["goal_owned"], info
+                    allow_forbidden_fixture.set()
+                    release.clear()
+                    before = len(calls)
+                    call("POST", long_goal + "/resume", {"recovery_token": info["recovery_token"],
+                         "decisions": []}, 202)
+                    wait_for(lambda: len(calls) > before, "Long goal did not resume")
+                    live = call("GET", long_goal + "/goal")[0]["data"]
+                    assert live["status"] == "active" and live["round_pending"] and live["running"], live
+                    release.set()
+                    fixed = wait_for(lambda: state(long_goal, "budget_limited"), "Long goal lost ownership")
+                    assert fixed["tokens"] == 30 and fixed["rounds"] == 1 and len(calls) == before + 1, fixed
+                    allow_forbidden_fixture.clear()
+
                     capped = session("Within-round budget")
                     before = len(calls)
                     create(capped, "finish fixture", token_budget=1)
