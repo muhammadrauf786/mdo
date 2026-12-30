@@ -26,6 +26,14 @@ test("resumed compaction, waiting and tool progress update before a final answer
   assert.equal(activity(),undefined);
 });
 
+test("a wait tool reports a background task until its result arrives",()=>{
+  const events=[e(1,"agent_start",{user_message_sequence:1}),e(2,"tool_start",{tool_call_id:"job",tool_name:"wait"})];
+  const activity=()=>conversationProcessSummary(conversationGroups(eventsToTimeline(events))[0].entries.at(-1)).activity;
+  assert.equal(activity(),"waitingTask");
+  events.push(e(3,"tool_done",{tool_call_id:"job",success:true}),e(4,"model_start"));
+  assert.equal(activity(),"waiting");
+});
+
 test("consecutive calls include intervening progress and artifacts without folding replies",()=>{
   const events=[e(1,"agent_start",{text:"Fix the project",user_message_sequence:1}),
     e(2,"model_text_delta",{text:"Inspecting files"}),

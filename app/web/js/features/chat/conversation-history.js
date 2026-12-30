@@ -101,6 +101,7 @@ export function conversationProcessSummary(entry) {
   return { count: tools.length, failed: tools.filter(item => item.state === "failed").length,
     names: [...new Set(tools.map(item => item.role).filter(Boolean))],
     activity: entry.items.some(item => item.compacting) ? "compacting" :
-      current?.waitingForModel ? "waiting" : current?.kind,
+      current?.waitingForModel ? "waiting" :
+      current?.kind === "tool" && current.role === "wait" ? "waitingTask" : current?.kind,
     retry: entry.items.findLast(item => item.kind === "retry" && item.state === "running") };
 }

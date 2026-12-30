@@ -1040,6 +1040,7 @@ function timelineNode(item, handlers, projectId, sessionId, writable,
         ? t("timeline.toolGroup.more", { count: names.length - 3 }, ` 等 ${names.length - 3} 种`) : ""));
       namesText.title = names.join(" · ");
       writeUiText(status, activity === "compacting" ? t("timeline.compacting", {}, "正在整理上下文…") :
+        activity === "waitingTask" ? t("timeline.toolGroup.waitingTask") :
         activity === "waiting" ? t("timeline.toolGroup.waiting", {}, "等待模型回复…") :
         activity === "reasoning" ? t("timeline.thinking", {}, "正在思考…") :
         activity === "tool" ? t("timeline.executing", {}, "正在执行…") :

@@ -152,6 +152,7 @@ bool MdoRecoveryInspect(cstr Project, cstr SessionId, MdoRecoveryView* View, xwo
         MdoAgentSessionRecoveryRequired(Agent, &View->Required, Error) &&
         MdoAgentSessionLastSequence(Agent, &View->LastSequence, Error);
     if (Ok && View->Required) {
+        View->CompletedToolTail = MdoAgentSessionCompletedToolTail(Agent, View->Snapshot);
         View->Interrupted = MdoRecoveryInspectHistory(View);
         Ok = View->Epoch[0] != '\0';
         if (View->CheckpointUnavailable || !MdoTurnRead(Project, SessionId, &View->Turn)) {

@@ -57,7 +57,7 @@ export function modelRetryCopy(item, now = Date.now()) {
       : t("model.retry.connecting", { attempt: attempts + 1 }, `正在进行第 ${attempts + 1} 次尝试…`);
   const requestSize = status === 403 && item.requestBytes > 0
     ? t("model.retry.requestSize", { bytes: new Intl.NumberFormat(currentLocale()).format(item.requestBytes) }) : "";
-  return { title: status ? `${title} (${status})` : title,
+  return { title: status >= 400 ? `${title} (${status})` : title,
     detail: [reason, progress, requestSize].filter(Boolean).join(" ") };
 }
 

@@ -195,6 +195,7 @@ static bool MdoApiRecoveryReply(MdoApiContext* Context, const MdoRecoveryView* V
         MdoApiValueSetUInt(Data, "catalog_generation", CatalogGeneration) &&
         MdoApiValueSetString(Data, "recovery_token", View->Token) &&
         MdoApiValueSetBool(Data, "resume_required", View->Required) &&
+        MdoApiValueSetBool(Data, "completed_tool_tail", View->CompletedToolTail) &&
         MdoApiValueSetBool(Data, "continue_pending", ContinuePending) &&
         MdoApiValueSetBool(Data, "service_interrupted", View->Interrupted) &&
         MdoApiValueSetBool(Data, "user_stopped", View->UserStopped) &&

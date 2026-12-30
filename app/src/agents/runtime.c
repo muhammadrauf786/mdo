@@ -2466,6 +2466,14 @@ bool MdoAgentSessionClear(MdoAgentSession* Session, xwork_error* Error)
     return Ok;
 }
 
+bool MdoAgentSessionCompletedToolTail(MdoAgentSession* Session, const xwork_recovery_snapshot* Snapshot)
+{
+    xllm_session_tail Tail;
+    return Session && Session->Owner && Session->Owner->LlmSession && Snapshot &&
+        !xworkRecoverySnapshotCount(Snapshot) && !xllmSessionPendingToolCallCount(Session->Owner->LlmSession) &&
+        xllmSessionGetTail(Session->Owner->LlmSession, &Tail) && Tail.bHasMessage && Tail.eRole == XLLM_ROLE_TOOL;
+}
+
 bool MdoAgentSessionCompact(MdoAgentSession* Session,xwork_error* Error)
 {
     xworkErrorInit(Error);
@@ -2476,12 +2484,9 @@ bool MdoAgentSessionCompact(MdoAgentSession* Session,xwork_error* Error)
     bool Required = false;
     if (!MdoAgentSessionRecoveryRequired(Session, &Required, Error)) return false;
     if (Required) {
-        xllm_session_tail Tail;
         xwork_recovery_snapshot* Snapshot = MdoAgentSessionRecoverySnapshot(Session, Error);
         if (!Snapshot) return false;
-        bool Safe = !xworkRecoverySnapshotCount(Snapshot) &&
-            !xllmSessionPendingToolCallCount(Session->Owner->LlmSession) &&
-            xllmSessionGetTail(Session->Owner->LlmSession, &Tail) && Tail.bHasMessage && Tail.eRole == XLLM_ROLE_TOOL;
+        bool Safe = MdoAgentSessionCompletedToolTail(Session, Snapshot);
         xworkRecoverySnapshotRelease(Snapshot);
         if (!Safe) {
             MdoAgentsError(Error, XWORK_ERROR_CONTEXT, "Resolve the interrupted response before compressing context");

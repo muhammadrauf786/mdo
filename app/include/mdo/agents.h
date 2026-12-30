@@ -163,6 +163,7 @@ bool MdoAgentSessionStageModel(MdoAgentSession* Session, cstr ModelId, cstr Reas
  * xworkRecoverySnapshotRelease. */
 xwork_recovery_snapshot* MdoAgentSessionRecoverySnapshot(
     MdoAgentSession* Session, xwork_error* Error);
+bool MdoAgentSessionCompletedToolTail(MdoAgentSession* Session, const xwork_recovery_snapshot* Snapshot);
 bool MdoAgentSessionRecoveryRequired(MdoAgentSession* Session,
     bool* Required, xwork_error* Error);
 /* Stable SHA-256 token over history generation, ledger sequence, call identity,

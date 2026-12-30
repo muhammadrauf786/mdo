@@ -105,13 +105,13 @@ def main():
             run,_=call('POST',path+'/runs',{'prompt':'Read fixture.txt once.'},status=202)
             assert wait('/runs/'+run['id'])['state']=='failed'
             view=call('GET',path+'/recovery')[0]
-            assert view['resume_required'] and not view['items'],view
+            assert view['resume_required'] and view['completed_tool_tail'] and not view['items'],view
             before_count=Model.calls['summary']
             source.write_text('NEW-CONTENT',encoding='utf-8')
             result=wait(invoke())
             assert result['state']=='succeeded' and Model.calls['summary']>before_count,result
             view=call('GET',path+'/recovery')[0]
-            assert view['resume_required'] and not view['items'],view
+            assert view['resume_required'] and view['completed_tool_tail'] and not view['items'],view
             Model.mode='resume-tool'
             run,_=call('POST',path+'/resume',dict(turn_run_id=view['turn_run_id'],
                 recovery_token=view['recovery_token'],decisions=[]),status=202)
@@ -126,7 +126,8 @@ def main():
             before_count=Model.calls.copy()
             result=wait(invoke())
             assert result['state']=='failed' and before_count==Model.calls,result
-            assert call('GET',path+'/recovery')[0]['resume_required']
+            view=call('GET',path+'/recovery')[0]
+            assert view['resume_required'] and not view['completed_tool_tail'],view
           finally:
             child.terminate()
             try:child.wait(timeout=10)

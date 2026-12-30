@@ -33,6 +33,13 @@ test("run wait labels match the timeline and clear on the next attempt", () => {
   assert.doesNotMatch(connecting.detail, /daily request limit|每日请求/);
 });
 
+test("HTTP success is not presented as an error code on interrupted streams", () => {
+  const item = { httpStatus: 200, waitKind: "waiting_stream", errorKind: "network",
+    retryWaiting: true, retryAt: 5000, attempts: 1 };
+  assert.doesNotMatch(modelRetryCopy(item, 0).title, /200/);
+  assert.match(modelRetryCopy({ ...item, httpStatus: 502 }, 0).title, /502/);
+});
+
 test("only nonempty model output or a completed model call removes its notice", () => {
   for (const kind of ["model_text_delta", "model_reasoning_delta"]) {
     assert.equal(notices([retry(1), event(kind, 2, { text: "" })]).length, 1);

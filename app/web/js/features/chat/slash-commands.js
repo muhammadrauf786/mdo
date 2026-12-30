@@ -5,7 +5,7 @@ import { loadCommands, subscribeCommands, parseCommand, resolveCommand, runComma
 import { loadSelectableSkills, parseSkillSelection, expandSkillSelection } from "./skill-selection.js";
 import { clear, element, errorMessage, isImeKey, revealListOption, toast } from "../../utils/dom.js";
 import { createCompositionTracker } from "../../utils/composition.js";
-import { subscribeTarget } from "../../api/target.js";
+import { subscribeTarget, targetState } from "../../api/target.js";
 import { presentCommandResult } from "./command-results.js";
 
 export function createSlashCommands({ composer, input, onExecute, contextKey = () => "", skillProject = () => "default", commandScope = () => ({ projectId: skillProject() }), onPendingChange = () => {}, insertOnly = false }) {
@@ -23,6 +23,12 @@ export function createSlashCommands({ composer, input, onExecute, contextKey = (
   const composition = createCompositionTracker(input);
   let custom = [];
   const pending = new Map();
+  const selected = item => {
+    const scope = commandScope();
+    return item.target === (targetState().selected?.id || "local") &&
+      item.project === scope.projectId && item.session === scope.sessionId;
+  };
+  const compacting = () => [...pending.values()].some(item => item.compact && selected(item));
   const selections = new Set();
   let skills = [], lookup = 0;
   const stopTarget = subscribeTarget(() => { skills = []; ++lookup; hide(); });
@@ -90,6 +96,7 @@ export function createSlashCommands({ composer, input, onExecute, contextKey = (
 
   async function executeValue(value) {
     const selection = parseCommand(value);if (!selection) return false;
+    if (compacting()) return true;
     const before = input.value, key = contextKey(), scope = { ...commandScope() };
     const selectionKey=JSON.stringify([key,value]);if(selections.has(selectionKey))return true;
     selections.add(selectionKey);
@@ -99,7 +106,10 @@ export function createSlashCommands({ composer, input, onExecute, contextKey = (
       if (!command) throw new Error(uiText("ui.slashCommands.commandValue1DoesNotExistIsDisabledOrHas", { value1: selection.id }, "命令 /{value1} 不存在、已停用或配置无效。"));
       if (key !== contextKey()) return true;
       const result = await runCommand(command, selection.raw, scope, { onPending(id, target, done) {
-        if (done) pending.delete(id);else pending.set(id, target);onPendingChange(pending.size);
+        if (done) pending.delete(id);
+        else pending.set(id, { target, project: scope.projectId, session: scope.sessionId,
+          compact: command.source === "builtin" && command.id === "compact" });
+        onPendingChange(pending.size);
       } });
       if (key !== contextKey()) { presentCommandResult(result);return true; }
       if (input.value === before) { input.value = "";cleared = true; input.dispatchEvent(new Event("input", { bubbles: true })); }
@@ -188,10 +198,11 @@ export function createSlashCommands({ composer, input, onExecute, contextKey = (
       return true;
     },
     isExact: value => Boolean(parseCommand(value)),
-    pendingCount: () => pending.size,
+    pendingCount: () => [...pending.values()].filter(selected).length,
+    compacting,
     async cancel(except = "") {
-      const work = [...pending].filter(([id]) => id !== except);
-      await Promise.all(work.map(([id, target]) => cancelCommand(id, target)));return work.length;
+      const work = [...pending].filter(([id, item]) => id !== except && selected(item));
+      await Promise.all(work.map(([id, item]) => cancelCommand(id, item.target)));return work.length;
     },
     hide,
   });

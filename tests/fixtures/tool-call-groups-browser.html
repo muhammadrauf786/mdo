@@ -102,7 +102,12 @@ try {
   let id=20;
   const push=(kind,fields={})=>events.push(e(++id,kind,fields));
   for(let n=0;n<88;n++){
-    push("tool_start",{tool_name:"exec",tool_call_id:String(n)});
+    push("tool_start",{tool_name:n===87?"wait":"exec",tool_call_id:String(n)});
+    if(n===87){
+      await publish();
+      const waiting=process().querySelector(".conversation-process-status");
+      checks.waitTask=!waiting.hidden&&waiting.textContent===t("timeline.toolGroup.waitingTask");
+    }
     push("tool_done",{tool_call_id:String(n),success:true});
   }
   push("agent_start",{user_message_sequence:0});push("agent_start",{user_message_sequence:0});

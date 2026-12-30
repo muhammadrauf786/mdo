@@ -1,0 +1,45 @@
+<!doctype html>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<form><textarea id="prompt"></textarea></form><output id="result">Preparing</output><div id="toast-region"></div>
+<script type="module">
+import { createSlashCommands } from "/app/web/js/features/chat/slash-commands.js";
+import { loadLocale } from "/app/web/js/i18n.js";
+const output = document.querySelector("#result"), input = document.querySelector("#prompt");
+const checks = {};
+try {
+  await loadLocale(new URL(location.href).searchParams.get("locale") || "zh-CN");
+  let session = "A", posts = 0, complete = 0, finish, started;
+  const ack = new Promise(resolve => { started = resolve; });
+  const gate = new Promise(resolve => { finish = resolve; });
+  const response = data => Response.json({ ok: true, data });
+  window.fetch = async (url, options) => {
+    if (url.startsWith("/api/v1/commands?")) return response({ compact: {
+      id: "compact", enabled: true, valid: true, source: "builtin", requires_session: true,
+    } });
+    if (!url.startsWith("/api/v1/command-invocations?") || options.method !== "POST") throw Error(url);
+    ++posts;
+    const request = JSON.parse(options.body);
+    checks.bound = request.command_id === "compact" && request.session_id === "A";
+    started();
+    await gate;
+    return response({ id: request.invocation_id, state: "succeeded", terminal: true, actions: [{type:"ui.refresh"}] });
+  };
+  const menu = createSlashCommands({ composer: input.form, input,
+    commandScope: () => ({projectId:"default", sessionId:session}), contextKey: () => session,
+    onExecute: () => { ++complete; } });
+  input.value = "/Compact";
+  const pending = menu.expandIntoComposer(input.value);
+  await Promise.race([ack,new Promise((_,reject)=>setTimeout(()=>reject(Error("command not submitted")),2500))]);
+  checks.inProgress = menu.compacting() && menu.pendingCount() === 1;
+  session = "B";
+  checks.otherSession = !menu.compacting() && !menu.pendingCount() && await menu.cancel() === 0;
+  session = "A";
+  checks.stillRunning = menu.compacting();
+  await menu.expandIntoComposer("/compact");
+  finish();
+  await pending;
+  checks.complete = !menu.compacting() && complete === 1 && posts === 1 && input.value === "";
+  menu.destroy();
+  output.textContent=JSON.stringify({passed:Object.values(checks).every(Boolean),checks});
+} catch (error) { output.textContent=JSON.stringify({passed:false,error:String(error.stack),checks}); }
+</script>

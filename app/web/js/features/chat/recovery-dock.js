@@ -19,6 +19,7 @@ export function turnRecoveryDetails(data) {
     action: actions.has(data?.recovery_action) ? data.recovery_action : "reconcile",
     retry: Number.isSafeInteger(data?.turn_retry_at) && data.turn_retry_at > 0 &&
       !!data.turn_run_id && data.automatic_resume === true && !unknown.length,
+    compact: data?.recovery_action === "repair_context" && data.completed_tool_tail === true && !data.items?.length,
     unknown,
   };
 }
@@ -86,7 +87,7 @@ export function createRecoveryDock({ container, summary, store, onResume, onStat
     const failure = details.action === "retry_model" && data.recovery_reason === "invalid_tool_arguments"
       ? "model.error.invalid_tool_arguments"
       : ["continue", "retry_model"].includes(details.action) && streamFailureKey(data.recovery_reason);
-    writeUiText(summary, uiMessage(failure || "turnRecovery." + details.action));
+    writeUiText(summary, uiMessage(details.compact ? "turnRecovery.compactTools" : failure || "turnRecovery." + details.action));
     if (data.turn_call_limit > 0) container.append(element("div", {
       text: uiMessage("turnRecovery.calls", { used: data.turn_calls, limit: data.turn_call_limit }),
     }));

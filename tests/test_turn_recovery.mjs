@@ -23,6 +23,14 @@ test("do not promise automatic execution of unconfirmed writes", () => {
   assert.equal(turnRecoveryDetails({ ...turn, recovery_action: "unknown_code" }).action, "reconcile");
 });
 
+test("only a completed tool tail offers manual context repair", () => {
+  const view = { ...turn, recovery_action: "repair_context", completed_tool_tail: true };
+  assert.equal(turnRecoveryDetails(view).compact, true);
+  assert.equal(turnRecoveryDetails({ ...view, items: [{ tool: "exec" }] }).compact, false);
+  assert.equal(turnRecoveryDetails({ ...view, completed_tool_tail: false }).compact, false);
+  assert.equal(turnRecoveryDetails(turn).compact, false);
+});
+
 test("an old action cannot submit a new attempt with unchanged history", () => {
   const model = createRecoveryDecisions();
   model.select(turn);

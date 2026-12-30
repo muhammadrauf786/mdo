@@ -11,6 +11,7 @@ typedef struct MdoRecoveryView {
     uint64 LastSequence;
     bool CheckpointUnavailable;
     bool Required;
+    bool CompletedToolTail;
     bool Interrupted;
     bool UserStopped;
     bool GoalContinuation;

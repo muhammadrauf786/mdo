@@ -1147,7 +1147,8 @@ export async function boot() {
         "ui.refresh": async () => {
           const selected=navigation.get();
           if(selected.projectId===scope.projectId&&selected.sessionId===scope.sessionId)
-            await Promise.all([loadSession(scope.projectId,scope.sessionId),reloadSelectedTimeline()]);
+            await Promise.all([loadSession(scope.projectId,scope.sessionId),reloadSelectedTimeline(),
+              ...(receipt.command_id === "compact" ? [loadRecovery({ retry: true })] : [])]);
         },
         "ui.stop": async () => {
         const cancelled = await slashCommands.cancel(receipt.id);
@@ -1188,7 +1189,7 @@ export async function boot() {
     composer, input: prompt, contextKey: () => String(routeVersion),
     skillProject: () => navigation.get().projectId || "default",
     commandScope: () => ({ projectId: navigation.get().projectId || "default", sessionId: navigation.get().sessionId || "", runId: activeRun?.id || "" }),
-    onPendingChange: () => syncSendDisabled(),
+    onPendingChange: () => syncRecoveryAction(),
     onExecute: executeApplicationActions,
   });
   applicationUi = createApplicationUi({ navigation, executeActions: executeApplicationActions,
@@ -1792,6 +1793,7 @@ export async function boot() {
 
   function syncSendDisabled() {
     const localCommand = slashCommands.isExact(prompt.value.trim());
+    const compacting = slashCommands.compacting();
     const extractingQueue = Boolean((queueEditKey && queueEditKey === selectedKey) ||
       (messageEditingKey && messageEditingKey === selectedKey));
     prompt.readOnly = extractingQueue;
@@ -1807,9 +1809,9 @@ export async function boot() {
         ? uiMessage("task.stopping", {}, "正在停止…") : uiMessage("shell.stop");
     renderComposerAction(send, {
       queueOnly: androidComposer,
-      running: Boolean(activeRun && !recovery?.schedule ||
+      running: Boolean(compacting || activeRun && !recovery?.schedule ||
         !recovery && (slashCommands.pendingCount() || submissionTimeline?.busy())),
-      hasDraft: Boolean(prompt.value.trim() || composerContext?.hasContexts() ||
+      hasDraft: !compacting && Boolean(prompt.value.trim() || composerContext?.hasContexts() ||
         composerAttachments.length || composerImages?.isUploading() || composerFileImports?.isBusy()),
       sendDisabled: sendBlockedByState || composerProfile?.loginBlock() ||
         extractingQueue || composerAgent?.isBusy() || recovery?.busy || handoff ||
@@ -1818,7 +1820,7 @@ export async function boot() {
       stopDisabled: composerStopDisabled() || handoff || activeRun?.finishing,
       stopBusy: Boolean(submissionStopping || activeRun &&
         (activeRun.cancel_requested || runStops.has(activeRun.id))),
-      resume: Boolean(recovery || handoff),
+      resume: !localCommand && Boolean(recovery || handoff),
       resumeDisabled: sendBlockedByState || extractingQueue || composerAgent?.isBusy() ||
         composerProfile?.isBusy() || (!handoff && !recovery?.ready && !recovery?.busy),
       resumeBusy: recovery?.busy || handoff,
@@ -1842,8 +1844,9 @@ export async function boot() {
       !["failed", "cancelled", "completed"].includes(row.displayPhase) && !row.error);
     const handoff = selectedModelHandoff();
     const wait = !recovery && (runStorageWaitKey(activeRun) || modelWaitKey(activeRun?.execution_state));
-    runStatus.dataset.state = handoff || pending || recovery?.busy || recovery?.checking || wait ? "preparing" : recovery ? "cancelled" : shown.state;
-    writeUiText(runStatus.lastElementChild, handoff ? uiMessage("profile.switching") : pending
+    const compacting = slashCommands.compacting();
+    runStatus.dataset.state = compacting || handoff || pending || recovery?.busy || recovery?.checking || wait ? "preparing" : recovery ? "cancelled" : shown.state;
+    writeUiText(runStatus.lastElementChild, compacting ? uiMessage("timeline.compacting") : handoff ? uiMessage("profile.switching") : pending
       ? uiMessage(pending.displayPhase === "stopping" ? "submission.stopping" :
           pending.displayPhase === "unconfirmed" ? "submission.confirming" :
           pending.displayPhase === "saving" ? "submission.saving" :
@@ -2947,7 +2950,7 @@ export async function boot() {
 
   async function submitPrompt({ text, attachments = [], interrupt = false,
     fromComposer = true }) {
-    if (composerRecovery()?.busy || selectedModelHandoff()) return;
+    if (slashCommands.compacting() || composerRecovery()?.busy || selectedModelHandoff()) return;
     if (composerAgent?.isBusy()) { showComposerError(localComposerError("composer.profileBusy", "请等待会话配置更新完成")); return; }
     if (messageActionBusy) {
       showComposerError(localComposerError("messageAction.busy",
@@ -3041,7 +3044,9 @@ export async function boot() {
   }
   function stopComposer() {
     if (composerStopDisabled()) return;
+    const compacting = slashCommands.compacting();
     void slashCommands.cancel().catch(error => toast(errorMessage(error), "error"));
+    if (compacting) return;
     const { run, submission: preparing } = composerStopTarget(activeRun, activeRun ? null : submissionTimeline?.pending());
     if (run) {
       queueBlocked.block(`${run.project_id}/${run.session_id}`);
