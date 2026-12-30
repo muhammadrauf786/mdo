@@ -1,5 +1,7 @@
 #include "../../include/mdo/extension_settings.h"
 #include "../../include/mdo/commands.h"
+#include "../../include/mdo/models.h"
+#include "../../include/mdo/config.h"
 #include "../../include/mdo/application.h"
 #include "../../include/mdo/project_lifecycle.h"
 #include "../../include/mdo/time.h"
@@ -393,6 +395,29 @@ bool MdoCommandCancel(cstr Id) {
     if(J&&!J->Terminal){xrtCancelRequest(J->Cancel);if(J->Process)(void)xrtProcessKillTree(J->Process);}
     xrtMutexUnlock(CommandManager.Lock);return Found;
 }
+/* Only the bundled command inherits the selected model deadline. Keep
+ * external workers on their declared timeout and allow time to checkpoint. */
+static uint64 MdoCompactCommandTimeout(cstr Project, cstr Session)
+{
+    MdoConfigAgentSettings Settings = {.Size=sizeof(Settings)};
+    uint64 Timeout = (uint64)(MdoConfigGetAgentSettings(&Settings) ?
+        Settings.ModelRequestTimeoutSeconds : MDO_MODEL_REQUEST_TIMEOUT_DEFAULT_SECONDS) * 1000u;
+    xwork_error Error;
+    MdoSession* Handle = MdoSessionLoad(Project,Session,&Error);
+    MdoSessionInfo Info = {.Size=sizeof(Info)};
+    if (Handle && MdoSessionGetInfo(Handle,&Info)) {
+        MdoModelCatalog* Catalog = MdoModelCatalogSnapshot();
+        MdoModelInfo Model = {.Size=sizeof(Model)};
+        MdoProviderInfo Provider = {.Size=sizeof(Provider)};
+        if (Catalog && MdoModelCatalogModelFind(Catalog,Info.ModelId,&Model) &&
+            MdoModelCatalogProviderFind(Catalog,Model.ProviderId,&Provider) && Provider.TimeoutMilliseconds)
+            Timeout = Provider.TimeoutMilliseconds;
+        MdoModelCatalogRelease(Catalog);
+    }
+    MdoSessionRelease(Handle);
+    return Timeout + 30000u;
+}
+
 xvalue* MdoCommandStart(const xvalue* Input,cstr Workspace,char Error[512]) {
     Error[0]=0;cstr Id=CommandText(Input,"invocation_id"),Command=CommandText(Input,"command_id"),Project=CommandText(Input,"project_id");
     if(!CommandManager.Lock||!MdoCommandInvocationIdValid(Id)||!MdoExtensionAlias(Command)||!MdoExtensionIdValid(Project))goto invalid;
@@ -409,6 +434,9 @@ xvalue* MdoCommandStart(const xvalue* Input,cstr Workspace,char Error[512]) {
     cstr Session=CommandText(Input,"session_id");
     if(NeedsSession&&(!Session||!Session[0])){xrtFree(Source);xrtValueRelease(Meta);snprintf(Error,512,"This command requires a session");return NULL;}
     uint64 Timeout=30000;xrtValueGetUInt(xrtValueObjectGet(Meta,XRT_STR_LITERAL("timeout_ms")),&Timeout);
+    cstr Scope=CommandText(Meta,"source");
+    if(Session && !strcmp(Command,"compact") && Scope && !strcmp(Scope,"builtin"))
+        Timeout=MdoCompactCommandTimeout(Project,Session);
     cstr DirectoryId=CommandText(Meta,"directory_id"),DirectoryRoot=CommandText(Meta,"directory_root"),Entry=CommandText(Meta,"path");
     MdoExtensionLease* ExtensionLease=MdoExtensionsAcquire("commands",DirectoryId,Error);
     if(!ExtensionLease){xrtFree(Source);xrtValueRelease(Meta);return NULL;}
@@ -438,6 +466,7 @@ xvalue* MdoCommandStart(const xvalue* Input,cstr Workspace,char Error[512]) {
             xrtValueObjectSetNew(Slot->Input,XRT_STR_LITERAL("deadline"),xrtValueUInt(Slot->Deadline))&&
             CommandSet(Slot->Info,"id",Id)&&CommandSet(Slot->Info,"command_id",Command)&&CommandSet(Slot->Info,"project_id",Project)&&
             CommandSet(Slot->Info,"session_id",Session)&&CommandSet(Slot->Info,"revision",Revision)&&CommandSet(Slot->Info,"request_hash",Hash)&&
+            xrtValueObjectSetNew(Slot->Info,XRT_STR_LITERAL("timeout_ms"),xrtValueUInt(Timeout))&&
             CommandSet(Slot->Info,"state","pending")&&xrtValueObjectSetNew(Slot->Info,XRT_STR_LITERAL("terminal"),xrtValueBool(false))&&
             CommandJobWrite(Slot,"command.c",Source)&&CommandSave(Slot);
         xrtFree(NativeRoot);

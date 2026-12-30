@@ -1,7 +1,7 @@
 import { menuIcon } from "../../components/icons.js";
 import { uiMessage, setUiAttribute as writeUiAttribute, t as uiText, subscribeLocale, t } from "../../i18n.js";
 
-import { loadCommands, subscribeCommands, parseCommand, runCommand, cancelCommand } from "./extension-commands.js";
+import { loadCommands, subscribeCommands, parseCommand, resolveCommand, runCommand, cancelCommand } from "./extension-commands.js";
 import { loadSelectableSkills, parseSkillSelection, expandSkillSelection } from "./skill-selection.js";
 import { clear, element, errorMessage, isImeKey, revealListOption, toast } from "../../utils/dom.js";
 import { createCompositionTracker } from "../../utils/composition.js";
@@ -95,7 +95,7 @@ export function createSlashCommands({ composer, input, onExecute, contextKey = (
     selections.add(selectionKey);
     hide();let cleared = false;
     try {
-      const command = (await loadCommands(scope.projectId, { refresh: true })).find(item => item.id === selection.id);
+      const command = resolveCommand(await loadCommands(scope.projectId, { refresh: true }), selection.id);
       if (!command) throw new Error(uiText("ui.slashCommands.commandValue1DoesNotExistIsDisabledOrHas", { value1: selection.id }, "命令 /{value1} 不存在、已停用或配置无效。"));
       if (key !== contextKey()) return true;
       const result = await runCommand(command, selection.raw, scope, { onPending(id, target, done) {
@@ -127,7 +127,8 @@ export function createSlashCommands({ composer, input, onExecute, contextKey = (
     if (fetch) void loadCommands(skillProject()).then(items => { custom = items; if (input.value === value && document.activeElement === input) update(false); }).catch(() => {});
     matches = [...custom, ...skills.map(item => ({...item,
       name: value.startsWith("/") ? `/skill:${item.id}` : `$${item.id}`}))]
-      .filter((command) => command.name.startsWith(value));
+      .filter(command => command.name.startsWith(value) ||
+        (command.custom && command.source === "builtin" && command.name.startsWith(value.toLowerCase())));
     if (!matches.some((command) => command.custom || command.name !== value)) { hide(); return; }
     active = 0;
     render();

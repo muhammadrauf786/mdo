@@ -2470,6 +2470,24 @@ bool MdoAgentSessionCompact(MdoAgentSession* Session,xwork_error* Error)
 {
     xworkErrorInit(Error);
     if(!Session||!Session->Agent){MdoAgentsError(Error,XWORK_ERROR_CONTEXT,"an open Agent session is required");return false;}
+    /* A completed tool batch still needs an assistant reply. Its immutable
+     * results are safe to compact. An unresolved call or a pending user turn
+     * must stay under the existing recovery/approval workflow. */
+    bool Required = false;
+    if (!MdoAgentSessionRecoveryRequired(Session, &Required, Error)) return false;
+    if (Required) {
+        xllm_session_tail Tail;
+        xwork_recovery_snapshot* Snapshot = MdoAgentSessionRecoverySnapshot(Session, Error);
+        if (!Snapshot) return false;
+        bool Safe = !xworkRecoverySnapshotCount(Snapshot) &&
+            !xllmSessionPendingToolCallCount(Session->Owner->LlmSession) &&
+            xllmSessionGetTail(Session->Owner->LlmSession, &Tail) && Tail.bHasMessage && Tail.eRole == XLLM_ROLE_TOOL;
+        xworkRecoverySnapshotRelease(Snapshot);
+        if (!Safe) {
+            MdoAgentsError(Error, XWORK_ERROR_CONTEXT, "Resolve the interrupted response before compressing context");
+            return false;
+        }
+    }
     return xworkAgentCompact(Session->Agent,Error)==XWORK_RESULT_OK;
 }
 

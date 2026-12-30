@@ -92,7 +92,7 @@ import { createSelectionQuote } from "./features/chat/selection-quote.js";
 import { createFileImporter, uploadLeaf } from "./features/chat/composer-files.js";
 import { createRequestRecovery } from "./api/request-recovery.js";
 import { createPromptHistory } from "./features/chat/prompt-history.js";
-import { loadCommands, parseCommand, runCommand } from "./features/chat/extension-commands.js";
+import { loadCommands, parseCommand, resolveCommand, runCommand } from "./features/chat/extension-commands.js";
 import { parseSkillSelection } from "./features/chat/skill-selection.js";
 import { trackComposerMenuRoom } from "./features/chat/composer-menu-room.js";
 import { createComposerProfile } from "./features/chat/composer-profile.js";
@@ -1265,7 +1265,7 @@ export async function boot() {
       if (!selection) return false;
       const cacheKey = JSON.stringify([origin, value]);
       if (!editCommandResults.has(cacheKey)) editCommandResults.set(cacheKey, (async () => {
-        const command = (await loadCommands(project, { refresh: true })).find(item => item.id === selection.id);
+        const command = resolveCommand(await loadCommands(project, { refresh: true }), selection.id);
         if (origin !== contextOwner()) throw new DOMException("Editor owner changed", "AbortError");
         if (!command) throw new Error(t("context.editCommand"));
         const result = await runCommand(command, selection.raw, { projectId: project, sessionId: scope.sessionId });

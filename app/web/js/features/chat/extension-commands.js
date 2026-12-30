@@ -25,8 +25,13 @@ export async function loadCommands(project = "default", { refresh = false } = {}
   catalogs.set(key, read); return read;
 }
 export function parseCommand(value) {
-  const match = /^\/([a-z0-9_.-]+)(?:\s+([\s\S]*))?$/.exec(value);
+  const match = /^\/([a-zA-Z0-9_.-]+)(?:\s+([\s\S]*))?$/.exec(value);
   return match ? { id: match[1], raw: match[2] || "" } : null;
+}
+export function resolveCommand(items, id) {
+  // Exact aliases win. Only bundled commands accept alternate casing.
+  return items.find(item => item.id === id) ??
+    items.find(item => item.source === "builtin" && item.id === id.toLowerCase());
 }
 export function commandInvocationId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -70,7 +75,7 @@ async function executeCommand(command, raw, scope, { onPending, signal }) {
         throw new Error(uiText("ui.extensionCommands.invalidCommandStateValue1ReadTheStatusAgainDo", { value1: id }, "命令状态无效（{value1}），请重新读取；不要重复提交。"));
     };
     checkReceipt();let readFailures = 0;
-    const until = Date.now() + 610000;
+    const until = Date.now() + Math.max(600000, Number.isSafeInteger(result.timeout_ms) ? result.timeout_ms : 0) + 10000;
     while (!result.terminal) {
       if (!current()) throw new DOMException("Command target changed", "AbortError");
       if (Date.now() > until) throw new Error(uiText("ui.extensionCommands.timedOutWaitingForCommandStatusValue1ReadThe", { value1: id }, "命令状态等待超时（{value1}）；请重新读取状态。"));

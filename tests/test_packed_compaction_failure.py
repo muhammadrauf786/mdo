@@ -54,8 +54,24 @@ class Model(BaseHTTPRequestHandler):
                 "message": {"role": "assistant", "content": text}, "finish_reason": "stop"}],
                 "usage": {"prompt_tokens": max(1, len(json.dumps(body["messages"])) // 4),
                     "completion_tokens": max(1, len(text) // 4)}}
+        status = 429 if failure else 200
+        if not summary and self.mode == "completed-tool":
+            if body["messages"][-1]["role"] == "tool":
+                status = 401
+                value = {"error": {"code": "invalid_api_key", "message": "fixture refusal"}}
+            else:
+                value["choices"][0].update(finish_reason="tool_calls", message=dict(role="assistant",
+                    content=None, tool_calls=[dict(id="completed-read", type="function",
+                    function=dict(name="read", arguments=json.dumps(dict(path="fixture.txt"))))]))
+        if not summary and self.mode == "pending-user":
+            status = 401
+            value = {"error": {"code": "invalid_api_key", "message": "fixture refusal"}}
+        if not summary and self.mode == "resume-tool":
+            assert body["messages"][-1]["role"] == "tool", body["messages"][-1]["role"]
+            assert body["messages"][-1]["tool_call_id"] == "completed-read"
+            assert "OLD-CONTENT" in body["messages"][-1]["content"]
         raw = json.dumps(value).encode()
-        self.send_response(429 if failure else 200)
+        self.send_response(status)
         if summary and self.mode == "quota":
             self.send_header("Retry-After", "2")
         if summary and self.mode == "wait":

@@ -44,7 +44,7 @@ def main():
                 time.sleep(.03)
               raise AssertionError(('timeout',path))
             settings,fields=call('GET','/models/config')
-            provider=json.loads(json.dumps(conversation_catalog()['providers'][0]));provider.update(id='command-fixture',name='fixture',builtin=False,editable=True,removable=True,
+            provider=json.loads(json.dumps(conversation_catalog()['providers'][0]));provider.update(timeout_ms=600000,id='command-fixture',name='fixture',builtin=False,editable=True,removable=True,
               endpoints={'chat_completions':f'http://127.0.0.1:{server.server_port}/v1'},credential={'secret_ref':'env:MDO_CONTEXT_FIXTURE_KEY'})
             model=json.loads(json.dumps(conversation_catalog()['items'][0]));model.update(id='command-fixture',name='fixture',provider='command-fixture',builtin=False,free=False,
               editable=True,removable=True,protocols=['openai-chat-completions'],default_protocol='openai-chat-completions')
@@ -93,11 +93,45 @@ def main():
             assert history(session_events(port,'/api/v1'+path))==history(before),'Agent recovery removed original transcript'
             run,_=call('POST',path+'/runs',{'prompt':'Continue PIXEL_KEEP.'},status=202)
             assert wait('/runs/'+run['id'])['state']=='succeeded'
+            # The old post-tool tail needed recovery, which in turn needed compression.
+            # No unfinished tool may be resumed or replayed by the command.
+            for i in range(4):
+              run,_=call('POST',path+'/runs',{'prompt':f'New material {i}. '+'history-note '*1800},status=202)
+              assert wait('/runs/'+run['id'])['state']=='succeeded'
+            source=home/'workspace/fixture.txt'
+            source.parent.mkdir(exist_ok=True,parents=True)
+            source.write_text('OLD-CONTENT',encoding='utf-8')
+            Model.mode='completed-tool'
+            run,_=call('POST',path+'/runs',{'prompt':'Read fixture.txt once.'},status=202)
+            assert wait('/runs/'+run['id'])['state']=='failed'
+            view=call('GET',path+'/recovery')[0]
+            assert view['resume_required'] and not view['items'],view
+            before_count=Model.calls['summary']
+            source.write_text('NEW-CONTENT',encoding='utf-8')
+            result=wait(invoke())
+            assert result['state']=='succeeded' and Model.calls['summary']>before_count,result
+            view=call('GET',path+'/recovery')[0]
+            assert view['resume_required'] and not view['items'],view
+            Model.mode='resume-tool'
+            run,_=call('POST',path+'/resume',dict(turn_run_id=view['turn_run_id'],
+                recovery_token=view['recovery_token'],decisions=[]),status=202)
+            assert wait('/runs/'+run['id'])['state']=='succeeded'
+            events=session_events(port,'/api/v1'+path)
+            assert sum(e['kind']=='tool_start' for e in events)==1
+            assert sum(e['kind']=='tool_done' and e['success'] for e in events)==1
+            assert not call('GET',path+'/recovery')[0]['resume_required']
+            Model.mode='pending-user'
+            run,_=call('POST',path+'/runs',{'prompt':'Unanswered request.'},status=202)
+            assert wait('/runs/'+run['id'])['state']=='failed'
+            before_count=Model.calls.copy()
+            result=wait(invoke())
+            assert result['state']=='failed' and before_count==Model.calls,result
+            assert call('GET',path+'/recovery')[0]['resume_required']
           finally:
             child.terminate()
             try:child.wait(timeout=10)
             except subprocess.TimeoutExpired:child.kill();child.wait()
             config.unlink(missing_ok=True)
     finally:server.shutdown();server.server_close();thread.join(timeout=5)
-    print('Manual compact: native frontend + recovery serialization / forced summary / quota failure / cancellation / missing Agent recovery / original transcript / continuation: PASS')
+    print('Manual compact: native frontend + recovery serialization / forced summary / quota failure / cancellation / missing Agent recovery / original transcript / post-tool resume without replay / pending user guard: PASS')
 if __name__=='__main__':main()
