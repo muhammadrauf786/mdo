@@ -288,36 +288,42 @@ fail. A successful fork returns 201. Retrying with a matching
 `client_session_id`, parent, boundary and requested title returns 200 for
 the existing child. The parent continues running independently.
 
+## Moving a session to trash
+
+The UI keeps the selected project and session IDs, creation time, status and
+device fixed. DELETE still requires the current session ETag. A stale ETag
+or a temporary runtime claim returns an explicit refusal. The client waits,
+reads the latest detail and may retry with its ETag. A newer `access_epoch`
+than the confirmed revision indicates a clear or trash/restore and invalidates
+the action. A running task requires the separate stop confirmation. A lost
+acknowledgement triggers readback only. Permanent deletion, restore and other
+writes retain their original preconditions.
+
 ## Message edit and retry ownership
 
-`POST /projects/{project}/sessions/{session}/truncate` requires a session
-`If-Match` and `through_sequence`. Message edit/retry also supplies the original
-top-level `agent_start` event ID, for example
-`{"through_sequence":1,"source_event_id":17}`. Before modifying history, the
-server checks that this event is still retained, has depth zero, and owns
-sequence `through_sequence + 1`. Sequence numbers may be reused after a clear
-or truncate; a fresh ETag alone does not identify the original message.
+POST to the session's truncate endpoint with `If-Match` and `through_sequence`.
+For a message operation, include the original top-level `agent_start` event ID
+in `source_event_id`. It must still own sequence `through_sequence` + 1. Removed
+or replaced sources return 409 `session_message_changed`. Invalid source IDs
+return 422 `session_truncate_invalid`. Sequence numbers alone can be reused.
 
-A removed, replaced, or mismatched source returns `409
-session_message_changed` without committing the maintenance operation. Invalid
-source IDs (including zero, fractions, strings, and null) return `422
-session_truncate_invalid`. Generic ledger maintenance may omit the optional
-source field; the frontend's message edit and retry always include it. The
-editor retains text and attachment IDs after a failed commit, displays the
-localized error in the dialog, and only closes after successful submission.
-The subsequent run start remains a separate operation.
+The history endpoint returns `history_token` for the full history and
+`edit_token` for an explicit replacement. The latter binds that observation
+to the project, session, creation time and access epoch. The editor sends
+both tokens, `client_edit_id` and the replacement payload. While the original
+message still exists, a later tail may be discarded even if another window
+appended it. The server checks the source before staging the replacement and
+again while trimming under the session lock. Ordinary retry uses the full
+history token. Older requests without either token require the original ETag.
 
-The frontend also supplies a new 32-character lowercase hex `client_edit_id`
-for each edit/retry, together with the original source and original ETag. An
-acknowledgement lost in transit may be retried using exactly those same values.
-The server caches completed edit replies for 180 seconds within the current
-write epoch (64 slots, no eviction of unexpired replies). Replays read only
-metadata, retaining the committed revision and ETag without trimming files or
-opening an Agent again. Runtime presence reflects the current metadata read.
-An ID reused for different parameters returns `409 session_edit_conflict`;
-later session changes return `412 revision_conflict`. Restart/purge write
-fences still apply. Cache expiry never permits a second cut with an old ETag
-or removed source. A full cache returns `503` before modifying history.
+The server holds the replacement in the queue until the cut commits. Each
+operation uses a new 32-character lowercase hex `client_edit_id`. A replay must
+match the original parameters and payload. For history-aware requests the
+server verifies the exact post-cut history before confirming a cached result.
+It never repeats the cut. A changed payload returns 409 `session_edit_conflict`.
+The cache holds 64 replies per write epoch for 180 seconds. A full cache
+returns 503 before modifying history. The editor retains text and attachments
+on failure. Only the queued replacement can start the new run.
 
 Before cutting history, the frontend saves the replacement text and images as
 a normal draft. A lost draft-save acknowledgement is confirmed by reads. Reads

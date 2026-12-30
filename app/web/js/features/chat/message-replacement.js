@@ -52,7 +52,8 @@ export async function runMessageReplacement({ session, sequence, sourceEventId, 
     try {
       onPhase("updating");
       updated = await recovery.request(signal => truncate({ ...session, etag: history.etag,
-        revision: history.revision }, sequence - 1, sourceEventId, { editId, historyToken: history.history_token, signal }), {
+        revision: history.revision }, sequence - 1, sourceEventId, { editId, historyToken: history.history_token,
+        editToken: history.edit_token, signal }), {
           mutation: true, retryable: error => isTransientReadError(error) ||
             Boolean(history.history_token && error?.code === "revision_conflict") });
     } catch (error) {

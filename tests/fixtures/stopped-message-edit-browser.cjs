@@ -27,6 +27,7 @@ const assert=require('node:assert/strict');const fs=require('node:fs');
   await provisional.waitFor();assert.equal(await provisional.count(),1);
   assert.equal(await page.locator('#message-edit-input').isVisible(),false,'editor yields immediately to the pending bubble');
   await entered;assert.match(editBody.history_token,/^[0-9a-f]{64}$/);
+  assert.match(editBody.edit_token,/^[0-9a-f]{64}$/);
   await page.screenshot({path:dir+'/pending.png',fullPage:true});
   const boot=await page.request.get(origin+'/api/v1/bootstrap'),token=boot.headers()['x-mdo-write-token'];
   const current=await page.request.get(origin+session);
@@ -44,7 +45,7 @@ const assert=require('node:assert/strict');const fs=require('node:fs');
   await page.waitForFunction(()=>document.querySelectorAll('.submission-user').length===0);
   assert.equal(await page.locator('#timeline .timeline-item[data-kind="user"]').count(),1);
   assert.equal(await page.locator('#message-edit-error').isVisible(),false);
-  // A genuinely new tail while the next editor is open must not be discarded.
+  // A new tail may be discarded by an explicit edit, never by replaying an old receipt.
   const edited=page.locator('#timeline .timeline-item[data-kind="user"]');
   await page.waitForFunction(()=>!document.querySelector('#send[data-action="stop"]'));
   let staleReplay;
@@ -73,7 +74,7 @@ const assert=require('node:assert/strict');const fs=require('node:fs');
   await page.waitForFunction(()=>document.querySelectorAll('.submission-user').length===0);
   assert.equal(await page.locator('.submission-user').count(),0);
   releaseRead();await page.unroute('**/history');
-  await page.locator('#message-edit-input').fill('preserve this conflicted edit');
+  await page.locator('#message-edit-input').fill('replace the later tail');
   await baseReady;
   let third;
   for(let attempt=0;attempt<30;attempt++){
@@ -96,13 +97,34 @@ const assert=require('node:assert/strict');const fs=require('node:fs');
   await page.locator('#timeline .timeline-item[data-kind="user"]').filter({hasText:'new message from another window'}).waitFor();
   await page.waitForFunction(()=>!document.querySelector('#send[data-action="stop"]'));
   await page.locator('#message-edit-form button[type="submit"]').click();
-  await page.locator('#message-edit-error').waitFor();
-  assert.equal(await page.locator('#message-edit-input').inputValue(),'preserve this conflicted edit');
-  assert.ok((await page.locator('#message-edit-error').innerText()).includes('内容已保留'));
-  assert.equal(await page.locator('#timeline .timeline-item[data-kind="user"]').count(),2);
-  await page.screenshot({path:dir+'/conflict.png',fullPage:true});
-  assert.deepEqual(errors,[]);fs.writeFileSync(dir+'/browser.json',JSON.stringify({passed:true,immediate:true,oneBubble:true,metadataRebase:true,historyConflictRetained:true,cancelPendingRetainsInput:true,invalidTokensRejected:true,lostCutAcknowledgementRecovered:true,legacyRevisionFence:true,staleReceiptRejected:true,errors},null,2));
-  console.log('PASS actual stop/edit/resend, pending before gated cut, metadata rebase, queue/event deduplication, genuine history conflict retained');
+  const finalRow=page.locator('#timeline .timeline-item[data-kind="user"]').filter({hasText:'replace the later tail'});
+  await finalRow.waitFor({timeout:20000});
+  await page.waitForFunction(()=>!document.querySelector('#send[data-action="stop"]'));
+  await page.locator('#timeline .timeline-item[data-kind="assistant"]').filter({hasText:'Edited reply accepted.'}).first().waitFor();
+  assert.equal(await page.locator('#message-edit-error').isVisible(),false);
+  assert.equal(await page.locator('#timeline .timeline-item[data-kind="user"]').count(),1);
+  assert.equal(await page.locator('#timeline').getByText('new message from another window').count(),0);
+  // Sequence numbers can be reused. A removed event must never replace its successor.
+  const idleRequest=async request=>{
+    let result;
+    for(let attempt=0;attempt<50;attempt++){
+      result=await request();
+      if(result.status()!==409 || (await result.json()).error?.code!=='session_runtime_busy')return result;
+      await page.waitForTimeout(50);
+    }
+    throw Error('session runtime never became idle');
+  };
+  const fresh=await idleRequest(()=>page.request.get(origin+session+'/history'));
+  assert.equal(fresh.status(),200,await fresh.text());
+  const boundary=(await fresh.json()).data;
+  const missing=await idleRequest(()=>page.request.post(origin+session+'/truncate',{headers:{'If-Match':fresh.headers().etag,'X-Mdo-Write-Token':token},
+    data:{...editBody,client_edit_id:'f'.repeat(32),history_token:boundary.history_token,edit_token:boundary.edit_token}}));
+  assert.equal(missing.status(),409,await missing.text());
+  assert.equal((await missing.json()).error.code,'session_message_changed');
+  assert.equal(await finalRow.count(),1);
+  await page.screenshot({path:dir+'/replaced.png',fullPage:true});
+  assert.deepEqual(errors,[]);fs.writeFileSync(dir+'/browser.json',JSON.stringify({passed:true,immediate:true,oneBubble:true,metadataRebase:true,appendedTailReplaced:true,missingSourceRejected:true,cancelPendingRetainsInput:true,invalidTokensRejected:true,lostCutAcknowledgementRecovered:true,legacyRevisionFence:true,staleReceiptRejected:true,errors},null,2));
+  console.log('PASS stop/edit/resend, pending before gated cut, metadata rebase, queue deduplication, newer tail replaced, removed source refused');
  }catch(error){release?.();console.error(error);console.error((await page.locator('body').innerText()).slice(-5000));await page.screenshot({path:dir+'/failure.png',fullPage:true});throw error;}
  finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1;});

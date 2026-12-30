@@ -230,6 +230,7 @@ export async function truncateSession(session, throughSequence, sourceEventId, o
     body.client_edit_id = options.editId;
     if (options.replacement) body.replacement = options.replacement;
     if (options.historyToken) body.history_token = options.historyToken;
+    if (options.editToken) body.edit_token = options.editToken;
   }
   const response = await withSessionRuntime(session.project_id, session.id,
     () => api.post(`${endpoint(session)}/truncate`, body,

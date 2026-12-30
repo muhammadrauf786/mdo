@@ -4,7 +4,7 @@
  * completed replies are retained, for longer than the client's retry budget. */
 static bool MdoApiSessionEditOnce(MdoApiContext* Context,
     uint64 ThroughSequence, uint64 SourceEventId, const char* EditId,
-    const char* HistoryToken, const xvalue* Replacement)
+    const char* HistoryToken, const char* EditToken, const xvalue* Replacement)
 {
     char Project[MDO_PROJECT_ID_CAPACITY];
     char SessionId[MDO_SESSION_ID_CAPACITY];
@@ -67,7 +67,7 @@ static bool MdoApiSessionEditOnce(MdoApiContext* Context,
     }
     if ( Reply != NULL ) {
         if ( Reply->BaseRevision != ExpectedRevision ||
-             strcmp(Reply->HistoryToken, HistoryToken) ||
+             strcmp(Reply->HistoryToken, HistoryToken) || strcmp(Reply->EditToken, EditToken) ||
              Reply->ThroughSequence != ThroughSequence ||
              Reply->SourceEventId != SourceEventId ) {
             Status = 409u; Code = "session_edit_conflict";
@@ -108,7 +108,7 @@ static bool MdoApiSessionEditOnce(MdoApiContext* Context,
         Message = "History edit reply capacity is temporarily full";
         goto done;
     }
-    if ( MdoApiSessionMessageObsolete(Context, ThroughSequence, SourceEventId) ) {
+    if ( !EditToken[0] && MdoApiSessionMessageObsolete(Context, ThroughSequence, SourceEventId) ) {
         Status = 409u; Code = "session_message_changed";
         Message = "The original message changed; refresh before editing";
         goto done;
@@ -116,7 +116,21 @@ static bool MdoApiSessionEditOnce(MdoApiContext* Context,
     Session = MdoSessionOpen(Project, SessionId, NULL, &Error);
     if ( Session == NULL ) { ActiveFailure = true; goto done; }
     if ( !MdoSessionGetInfo(Session, &Info) ) goto unavailable;
-    if ( HistoryToken[0] ) {
+    if ( EditToken[0] ) {
+        /* Only the first application can replace the tail. Cached replies
+         * above always require the exact post-edit history. Check the original
+         * message before staging anything, then recheck it under the trim lock. */
+        bool Present = false;
+        if (!MdoApiSessionEditToken(&Info, HistoryToken, CurrentToken)) goto unavailable;
+        if (strcmp(CurrentToken, EditToken) || ExpectedRevision > Info.Revision) goto history_changed;
+        if (!MdoApiSessionMessagePresent(Project, SessionId, ThroughSequence, SourceEventId, &Present))
+            goto unavailable;
+        if (!Present) {
+            Status = 409u; Code = "session_message_changed";
+            Message = "The original message changed; refresh before editing";
+            goto done;
+        }
+    } else if ( HistoryToken[0] ) {
         if ( !MdoApiSessionHistoryToken(Session, &Info, CurrentToken, &Last, &Error) )
             goto unavailable;
         if ( strcmp(CurrentToken, HistoryToken) ) goto history_changed;
@@ -152,6 +166,7 @@ static bool MdoApiSessionEditOnce(MdoApiContext* Context,
     Free->ThroughSequence = ThroughSequence;
     Free->SourceEventId = SourceEventId;
     snprintf(Free->HistoryToken, sizeof(Free->HistoryToken), "%s", HistoryToken);
+    snprintf(Free->EditToken, sizeof(Free->EditToken), "%s", EditToken);
     snprintf(Free->ResultHistoryToken, sizeof(Free->ResultHistoryToken), "%s", CurrentToken);
     Free->ExpiresAt = MdoMonotonicUs() + MDO_API_EDIT_REPLY_TTL_US;
     if (Replacement && !MdoApiQueueCommitReplacement(Project, SessionId, EditId)) {

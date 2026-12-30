@@ -20,7 +20,7 @@ static xmutex* g_MdoApiSessionCreateLock;
 #define MDO_API_EDIT_REPLY_TTL_US 180000000u
 typedef struct MdoApiEditReply {
     uint8 ReplacementHash[32];
-    char HistoryToken[65], ResultHistoryToken[65];
+    char HistoryToken[65], EditToken[65], ResultHistoryToken[65];
     char Project[MDO_PROJECT_ID_CAPACITY];
     char Session[MDO_SESSION_ID_CAPACITY];
     char Id[33];
@@ -922,6 +922,21 @@ static bool MdoApiSessionHistoryToken(MdoSession* Session,
             snprintf(Token + Index * 2, 3, "%02x", Hash[Index]);
     return Ok;
 }
+/* An explicit edit may discard a later tail. Bind the original history
+ * observation to this session lifetime, including clear and trash/restore.
+ * Source event and sequence are still checked against the live journal. */
+static bool MdoApiSessionEditToken(const MdoSessionInfo* Info, const char* History, char Token[65])
+{
+    char Text[256];
+    int Size = snprintf(Text, sizeof(Text), "edit-v1/%s/%s/%lld/%llu/%s",
+        Info->ProjectId, Info->Id, (long long)Info->CreatedAt,
+        (unsigned long long)Info->AccessEpoch, History);
+    unsigned char Hash[32];
+    if (Size <= 0 || (size_t)Size >= sizeof(Text) || !xrtSha256(Text, (size_t)Size, Hash)) return false;
+    for (size_t i = 0; i < sizeof(Hash); ++i) snprintf(Token + 2*i, 3, "%02x", Hash[i]);
+    return true;
+}
+
 static bool MdoApiHistoryTokenValid(const char* Token)
 {
     return strlen(Token) == 64 && strspn(Token, "0123456789abcdef") == 64;
@@ -934,7 +949,7 @@ bool MdoApiSessionHistoryRoute(MdoApiContext* Context)
     xvalue* Data;
     uint64 ExpectedRevision;
     uint64 LastSequence = 0u;
-    char HistoryToken[65];
+    char HistoryToken[65], EditToken[65];
     bool ReplyResult;
 
     xstrview Query = Context->Target.Query;
@@ -945,7 +960,8 @@ bool MdoApiSessionHistoryRoute(MdoApiContext* Context)
     if ( Session == NULL ) return ReplyResult;
     memset(&Error, 0, sizeof(Error));
     if ( ForkLimit != UINT64_MAX ) LastSequence = ForkLimit;
-    else if ( !MdoApiSessionHistoryToken(Session,&Info,HistoryToken,&LastSequence,&Error) ) {
+    else if ( !MdoApiSessionHistoryToken(Session,&Info,HistoryToken,&LastSequence,&Error) ||
+              !MdoApiSessionEditToken(&Info, HistoryToken, EditToken) ) {
         MdoSessionRelease(Session);
         return MdoApiSessionActiveFailure(Context, &Error);
     }
@@ -955,7 +971,8 @@ bool MdoApiSessionHistoryRoute(MdoApiContext* Context)
          !MdoApiValueSetString(Data, "session_id", Info.Id) ||
          !MdoApiValueSetUInt(Data, "revision", Info.Revision) ||
          !MdoApiValueSetUInt(Data, "last_sequence", LastSequence) ||
-         (ForkLimit == UINT64_MAX ? !MdoApiValueSetString(Data,"history_token",HistoryToken)
+         (ForkLimit == UINT64_MAX ? (!MdoApiValueSetString(Data,"history_token",HistoryToken) ||
+                                    !MdoApiValueSetString(Data,"edit_token",EditToken))
                                   : !MdoApiValueSetBool(Data,"fork_only",true)) ) {
         xrtValueRelease(Data);
         MdoSessionRelease(Session);
@@ -1032,8 +1049,20 @@ bool MdoApiSessionBackupRoute(MdoApiContext* Context)
 
 /* Keep response construction outside the cache mutex. Publish a completed
  * result before sending its HTTP acknowledgement. */
-static bool MdoApiSessionMessageObsolete(MdoApiContext*, uint64, uint64);
-#include "message_edit.inc.c"
+static bool MdoApiSessionMessagePresent(const char* Project, const char* Id,
+    uint64 ThroughSequence, uint64 SourceEventId, bool* Present)
+{
+    xwork_error Error;
+    MdoSessionEventSnapshot* Events = MdoSessionEventReplay(Project, Id,
+        SourceEventId - 1u, 1u, &Error);
+    if (!Events) return false;
+    MdoSessionEventInfo Event = {0}; Event.Size = sizeof(Event);
+    *Present = MdoSessionEventSnapshotAt(Events, 0u, &Event) &&
+        Event.EventId == SourceEventId && Event.Kind == XWORK_EVENT_AGENT_START &&
+        Event.AgentDepth == 0u && Event.UserMessageSequence == ThroughSequence + 1u;
+    MdoSessionEventSnapshotRelease(Events);
+    return true;
+}
 
 /* Reject an already-removed source without opening an Agent and recreating
  * its checkpoint journal. This is only a cheap read check: the mutation keeps
@@ -1052,17 +1081,11 @@ static bool MdoApiSessionMessageObsolete(MdoApiContext* Context,
     bool Current = Session && MdoSessionGetInfo(Session, &Info) &&
         Info.Revision == Revision && Info.Status == MDO_SESSION_ACTIVE;
     MdoSessionRelease(Session);
-    if (!Current) return false;
-    MdoSessionEventSnapshot* Events = MdoSessionEventReplay(Project, Id,
-        SourceEventId - 1u, 1u, &Error);
-    if (!Events) return false;
-    MdoSessionEventInfo Event = {0}; Event.Size = sizeof(Event);
-    bool Found = MdoSessionEventSnapshotAt(Events, 0u, &Event) &&
-        Event.EventId == SourceEventId && Event.Kind == XWORK_EVENT_AGENT_START &&
-        Event.AgentDepth == 0u && Event.UserMessageSequence == ThroughSequence + 1u;
-    MdoSessionEventSnapshotRelease(Events);
-    return !Found;
+    bool Found = false;
+    return Current && MdoApiSessionMessagePresent(Project, Id, ThroughSequence, SourceEventId, &Found) && !Found;
 }
+
+#include "message_edit.inc.c"
 
 static bool MdoApiSessionLedgerMutation(MdoApiContext* Context,
     bool Clear)
@@ -1079,7 +1102,7 @@ static bool MdoApiSessionLedgerMutation(MdoApiContext* Context,
     bool ReplyResult;
     bool Ok;
     char EditId[33] = { 0 };
-    char HistoryToken[65] = { 0 };
+    char HistoryToken[65] = { 0 }, EditToken[65] = { 0 };
 
     if ( !Clear ) {
         BodyStatus = MdoApiJsonBodyReadBounded(Context, &Body,
@@ -1101,6 +1124,8 @@ static bool MdoApiSessionLedgerMutation(MdoApiContext* Context,
                 MdoApiClientSessionIdValid(EditId))) &&
             MdoApiSessionString(Body.Value,"history_token",HistoryToken,sizeof(HistoryToken),false,&Present) &&
             (!HistoryToken[0]||(EditId[0]&&MdoApiHistoryTokenValid(HistoryToken))) &&
+            MdoApiSessionString(Body.Value,"edit_token",EditToken,sizeof(EditToken),false,&Present) &&
+            (!EditToken[0] || (Replacement && MdoApiHistoryTokenValid(EditToken))) &&
             Present + (Replacement ? 1u : 0u) == xrtValueCount(Body.Value) &&
             (!Replacement || (EditId[0] && HistoryToken[0] && xrtValueType(Replacement) == XVALUE_OBJECT));
         if ( !Ok ) {
@@ -1112,7 +1137,7 @@ static bool MdoApiSessionLedgerMutation(MdoApiContext* Context,
         }
         if ( EditId[0] != '\0' ) {
             bool Result = MdoApiSessionEditOnce(Context, ThroughSequence,
-                SourceEventId, EditId, HistoryToken, Replacement);
+                SourceEventId, EditId, HistoryToken, EditToken, Replacement);
             MdoApiJsonBodyUnit(&Body); return Result;
         }
         MdoApiJsonBodyUnit(&Body);

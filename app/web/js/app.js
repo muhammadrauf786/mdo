@@ -597,10 +597,12 @@ export async function boot() {
           assertReplacementProfile(attachments);
           assertReplacementIdle(selected);
         },
-        loadHistory: editHistory ? () => editHistory : loadSessionHistory,
+        // A failed editor prefetch cannot poison every later submit.
+        loadHistory: async (target, options) => (await editHistory) ?? loadSessionHistory(target, options),
         truncate: async (original, through, source, options) => {
           try { return await truncateSession(original, through, source,
-            { ...options, replacement: { text: text.trim(), attachments, profile } }); }
+            { ...options, editToken: action === "edit" ? options.editToken : undefined,
+              replacement: { text: text.trim(), attachments, profile } }); }
           catch (error) {
             // The single product operation already owns both the cut and the
             // queued replacement. Its exact ID can confirm a lost HTTP ACK.
@@ -846,8 +848,8 @@ export async function boot() {
       let detached = false, attempted = false;
       messageEditingKey = key; syncSendDisabled();
       const historyRecovery=createRequestRecovery(),editingSession=sessionDetailStore.get().data;
-      const editHistory=historyRecovery.request(signal=>loadSessionHistory(editingSession,{signal}));
-      void editHistory.catch(()=>{});
+      const editHistory = historyRecovery.request(signal => loadSessionHistory(editingSession, { signal }))
+        .catch(() => null);
       editCommandResults.clear();
       try {
         const result = await messageEditDialog.open(completeText, attachments, opener, {
