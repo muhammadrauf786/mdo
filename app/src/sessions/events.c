@@ -566,7 +566,15 @@ static char* MdoEventsRecordWithHistory(const MdoSessionEventBridge* Bridge,
     if (Event->eKind==XWORK_EVENT_ERROR || Event->eKind==MDO_AGENT_EVENT_MODEL_RETRY) {
         MdoModelFailureInfo Failure={0};
         if (!History) MdoEventsFailure(Event,&Failure);
-        if (!History && Bridge->Retry) Failure.Retry=*Bridge->Retry;
+        if (!History && Bridge->Retry) {
+            Failure.Retry=*Bridge->Retry;
+            /* A broken HTTP body can use the stream budget before delivery.
+             * Use the matched attempt's decision, never guess from HTTP 200. */
+            if (Event->eKind==XWORK_EVENT_ERROR && !Failure.Delivered && !Failure.Reason[0] &&
+                (!strcmp(Failure.Retry.Decision,"stream_exhausted") ||
+                 !strcmp(Failure.Retry.Decision,"stream_disabled")))
+                MdoEventsLabel(Failure.Reason,sizeof(Failure.Reason),xrtStrView(Failure.Retry.Decision));
+        }
         if (!MdoSessionWriteModelFailure(Object,History ? &History->ModelFailure : &Failure)) goto done;
     }
     Json = xrtJsonStringify(Object, false, Size);

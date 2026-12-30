@@ -52,14 +52,18 @@ class Provider(BaseHTTPRequestHandler):
             assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
         self.calls[key] += 1
         n = self.calls[key]
-        if (key in ('stream-stall','stream-wrapped','stream-internal','stream-body') and n==1) or key.startswith('stream-broken-'):
+        if key == 'written-before-cut' and n > 1:
+            results = [item for item in request['input'] if item.get('type') == 'function_call_output']
+            assert [item['call_id'] for item in results] == ['prior-write'], results
+        if ((key in ('stream-stall','stream-wrapped','stream-internal','stream-body') and n==1)
+                or key.startswith('stream-broken-') or (key=='written-before-cut' and n==2)):
             # The forwarder started an output item, but never sent text.
             raw = b'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg","content":[]}}\n\n'
             if key == 'stream-wrapped':
                 raw += b'data: {"type":"response.failed","response":{"error":{"type":"api_error","code":"server_error","message":"private-fixture-detail"}}}\n\n'
             if key == 'stream-internal':
                 raw += b'data: {"type":"response.failed","response":{"error":{"type":"relay_failure","code":"internal_server_error","message":"private-fixture-detail"}}}\n\n'
-            broken = key=='stream-body' or key.startswith('stream-broken-')
+            broken = key in ('stream-body','written-before-cut') or key.startswith('stream-broken-')
             if broken:
                 raw = b': setup\n\n'
                 self.close_connection = True
@@ -125,6 +129,9 @@ class Provider(BaseHTTPRequestHandler):
             body['usage'] = dict(input_tokens=99999, output_tokens=1, total_tokens=100000)
             body['output'] = [dict(type='function_call', name='write', call_id='token-marker',
                 arguments=json.dumps(dict(path='budget.txt', content='x', mode='append')))]
+        elif key == 'written-before-cut' and n == 1:
+            body['output'] = [dict(type='function_call', name='write', call_id='prior-write',
+                arguments=json.dumps(dict(path='stream-once.txt', content='x', mode='append')))]
         elif key == 'restart' and n == 1:
             body['output'] = [dict(type='function_call', name='write', call_id='append-once',
                 arguments=json.dumps(dict(path='once.txt', content='x', mode='append')))]
@@ -349,11 +356,26 @@ def check_streams(port, home):
             assert f['retry']['code']=='internal_server_error', f
         else:
             assert f['response_status']==200, f
-    _, cut = submit('stream-broken-limit')
+    path, done = submit('written-before-cut')
+    assert done['turn_state']=='completed' and Provider.calls['written-before-cut']==3, done
+    assert done['turn_stream_retries']==1 and not done['turn_retries'], done
+    assert (home/'workspace/stream-once.txt').read_bytes()==b'x'
+    events, _ = api(port, 'GET', path + '/events?after=0&limit=32')
+    assert sum(e['kind']=='tool_start' for e in events['items'])==1, events
+    assert sum(e['kind']=='tool_done' and e['success'] for e in events['items'])==1, events
+    print('PASS broken HTTP body after append: exact tool receipt reused, no replay', flush=True)
+    def cut_reason(path, reason):
+        events, _ = api(port, 'GET', path + '/events?after=0&limit=32')
+        failure = next(e['model_failure'] for e in events['items'] if e['kind']=='error')
+        assert failure['reason']==failure['retry']['decision']==reason, failure
+        assert not failure['delivered'] and failure['response_status']==200, failure
+    path, cut = submit('stream-broken-limit')
+    cut_reason(path, 'stream_exhausted')
     assert cut['recovery_reason']=='stream_exhausted' and Provider.calls['stream-broken-limit']==2, cut
     assert cut['turn_stream_retries']==1 and not cut['turn_retry_at'], cut
     configure(3, 0)
-    _, cut = submit('stream-broken-disabled')
+    path, cut = submit('stream-broken-disabled')
+    cut_reason(path, 'stream_disabled')
     assert Provider.calls['stream-broken-disabled']==1 and not cut['turn_retry_at'], cut
     assert not cut['turn_stream_retries'] and not cut['turn_retries'], cut
     configure(0, 1)
