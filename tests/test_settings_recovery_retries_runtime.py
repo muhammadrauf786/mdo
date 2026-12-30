@@ -85,6 +85,16 @@ def run(host):
                      etag, expected=422)
                 check(100)
             restart(100)
+            assert check(100)[0]["agent"]["regenerate_on_header_eof"] is True
+            save({"agent": {"regenerate_on_header_eof": False}})
+            restart(100)
+            for invalid in (0, 1, "true", None):
+                _, etag = call("GET")
+                call("PATCH", "/settings/settings", {"agent": {"regenerate_on_header_eof": invalid}},
+                     etag, expected=422)
+                assert check(100)[0]["agent"]["regenerate_on_header_eof"] is False
+            save({"agent": {"regenerate_on_header_eof": True}})
+            assert check(100)[0]["agent"]["regenerate_on_header_eof"] is True
             for invalid in (-1, 11, 1.5, True, "2", None):
                 _, etag = call("GET")
                 call("PATCH", "/settings/settings", {"agent": {"stream_retries": invalid}},

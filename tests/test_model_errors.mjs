@@ -23,7 +23,7 @@ test("final model errors use the UI language and preserve unknown explanations",
         : locale === "en-US" ? "Model allowance exhausted" : "Лимит модели исчерпан";
       assert.equal(eventsToTimeline(events).find(i => i.kind === "error").role, expectedTitle);
       const translations = JSON.parse(readFileSync(new URL("lang/" + locale + ".json", root), "utf8"));
-      for (const reason of ["stream_disabled", "stream_exhausted", "stream_interrupted", "stream_timeout"]) {
+      for (const reason of ["header_eof_disabled", "stream_disabled", "stream_exhausted", "stream_interrupted", "stream_timeout"]) {
         const item = { ...events[1], model_error_kind: reason === "stream_timeout" ? "timeout" : "network",
           model_failure: { reason, request_id: "req.12:ab" } };
         const message = eventsToTimeline([events[0], item]).find(i => i.kind === "error").text;

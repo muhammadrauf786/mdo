@@ -107,6 +107,10 @@ test("recovery retries retain zero and configured counts in the settings form pa
     form.elements.stream_retries.value = String(count);
     assert.equal(settingsPatch(form).agent.stream_retries, count);
   }
+  for (const checked of [false, true]) {
+    form.elements.regenerate_on_header_eof = { checked };
+    assert.equal(settingsPatch(form).agent.regenerate_on_header_eof, checked);
+  }
   delete form.elements.stream_retries;
   assert.equal(settingsPatch(form).agent.stream_retries, 2);
 });
@@ -122,6 +126,7 @@ test("Agent model timeout is sent in seconds and the related controls are adjace
   assert.equal(fields[fields.indexOf("max_parallel_tools") + 1], "max_parallel_subagents");
   assert.equal(fields[fields.indexOf("model_request_timeout_seconds") + 1], "recovery_retries");
   assert.equal(fields[fields.indexOf("recovery_retries") + 1], "stream_retries");
+  assert.equal(fields[fields.indexOf("stream_retries") + 1], "regenerate_on_header_eof");
 });
 
 test("multiline proxy bypass rules save as a comma-separated list without newline characters", () => {

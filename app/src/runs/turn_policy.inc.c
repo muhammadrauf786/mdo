@@ -66,7 +66,13 @@ static void MdoTurnDecide(MdoTurnRecovery* Turn, xwork_run_state State,
     }
     if (Error->eCode == XWORK_ERROR_MODEL) {
         cstr Kind = MdoModelErrorKind(&Error->tModelError);
-        cstr Reason=MdoModelStreamReason(Error->tModelError.eCode,&Error->tModelError.tDiagnostics,Turn->StreamRetries-Turn->ChildStreams);
+        uint32 Used=Turn->StreamRetries-Turn->ChildStreams;
+        cstr Reason=MdoModelStreamReason(Error->tModelError.eCode,&Error->tModelError.tDiagnostics,Used);
+        if (xworkModelHeaderEof(&Error->tModelError)) {
+            uint32 Limit=MdoStreamRetryLimit();
+            if (!MdoRegenerateOnHeaderEof()) Reason="header_eof_disabled";
+            else if (Used>=Limit) Reason=Limit ? "stream_exhausted" : "stream_disabled";
+        }
         if (Reason && (!strcmp(Kind,"network") || !strcmp(Kind,"invalid_response"))) {
             MdoTurnDisposition(Turn,"waiting","retry_model",Reason);
             return;

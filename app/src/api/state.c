@@ -200,6 +200,9 @@ bool MdoApiSettingsRoute(MdoApiContext* Context)
         (EffectiveStreamRetries != NULL ?
             xrtValueObjectSet(AgentValue, XRT_STR_LITERAL("stream_retries"), EffectiveStreamRetries) :
             MdoApiValueSetUInt(AgentValue, "stream_retries", 2u)) &&
+        (xrtValueObjectHas(EffectiveAgent, XRT_STR_LITERAL("regenerate_on_header_eof")) ?
+            MdoApiSettingsBoolField(AgentValue, "regenerate_on_header_eof", EffectiveAgent, "regenerate_on_header_eof") :
+            MdoApiValueSetBool(AgentValue, "regenerate_on_header_eof", true)) &&
         MdoApiValueSetUInt(AgentValue, "process_preview_kib", Service.Agent.ProcessOutput.PreviewKiB) &&
         MdoApiValueSetUInt(AgentValue, "process_turn_kib", Service.Agent.ProcessOutput.TurnKiB) &&
         MdoApiValueSetUInt(AgentValue, "process_capture_mib", Service.Agent.ProcessOutput.CaptureMiB) &&

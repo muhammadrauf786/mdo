@@ -1,7 +1,7 @@
 import { t } from "../i18n.js";
 
 export const streamFailureKey = reason =>
-  ["stream_disabled", "stream_exhausted", "stream_interrupted", "stream_timeout"].includes(reason)
+  ["header_eof_disabled", "stream_disabled", "stream_exhausted", "stream_interrupted", "stream_timeout"].includes(reason)
     ? `model.error.${reason}` : "";
 
 const kinds = new Set([

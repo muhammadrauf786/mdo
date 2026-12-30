@@ -7,6 +7,7 @@ typedef struct MdoAgentModelLease {
     char* Extra;
     xwork_model_attempt_kind Kind;
     bool Root, Summary, Reserved, Online, TimerAttempt, Exchanged;
+    bool HeaderEof, HeaderEofDisabled;
     uint64 Input, Output, Deadline;
 } MdoAgentModelLease;
 
@@ -220,12 +221,24 @@ static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Excha
         }
         return;
     }
-    /* A replacement draft is a new, budgeted generation. Its interrupted
-     * predecessor already has a receipt. Only xwork may decide to discard it,
-     * before a tool is dispatched. Never rotate a key on ambiguous upload. */
+    /* Replacing an unconfirmed generation can cost another inference. Only
+     * direct, fully sent requests without a single response byte qualify.
+     * The managed gateway owns its status probes and keyed retries. */
+    if (Exchanged && !Lease->Online && !Lease->Summary && !Lease->Owner->ExternalAcquire &&
+        Failure->eMode==XWORK_MODEL_RETRY_DEFAULT && xworkModelHeaderEof(Error) &&
+        !strcmp(Kind,"network")) {
+        Lease->HeaderEof=true;
+        if (!MdoRegenerateOnHeaderEof()) {
+            Lease->HeaderEofDisabled=true;
+            Failure->eMode=XWORK_MODEL_RETRY_DENY;
+            return;
+        }
+    }
+    /* xwork may replace only the current generation before tool dispatch.
+     * A new lease must pass budget, goal and permission checks again. */
     bool Stalled=Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft;
     bool Broken=MdoAgentsBrokenBody(Lease,Error);
-    if (Exchanged && (Stalled || Broken || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+    if (Exchanged && (Lease->HeaderEof || Stalled || Broken || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
         (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered))) {
         if (!Lease->Summary) {
             if (Failure->eMode!=XWORK_MODEL_RETRY_DEFAULT) return;
@@ -237,9 +250,14 @@ static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Excha
             /* Check before announcing a retry. Calls and tokens remain shared. */
             uint32 Limit=MdoStreamRetryLimit();
             xrtMutexLock(Lease->Owner->InstanceLock);
-            bool Allowed=MdoAgentsStreamUsed(Lease)<Limit;
+            uint32 Used=MdoAgentsStreamUsed(Lease);
             xrtMutexUnlock(Lease->Owner->InstanceLock);
-            Failure->eMode=Allowed ? XWORK_MODEL_RETRY_STREAM : XWORK_MODEL_RETRY_DENY;
+            Failure->eMode=Used>=Limit ? XWORK_MODEL_RETRY_DENY :
+                Lease->HeaderEof ? XWORK_MODEL_RETRY_HEADER_EOF : XWORK_MODEL_RETRY_STREAM;
+            if (Lease->HeaderEof && Used<Limit) {
+                uint32 Delay=1000u << (Used<5u ? Used : 5u);
+                if (Failure->uMinimumDelayMs<Delay) Failure->uMinimumDelayMs=Delay;
+            }
             Failure->uStreamRetryLimit=Limit;
             if (Broken && Failure->uMinimumDelayMs<1000u) Failure->uMinimumDelayMs=1000u;
             return;
@@ -294,7 +312,7 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     strcpy(T.Code,MdoSessionFailureTag(Error->sProviderCode));
     strcpy(T.Type,MdoSessionFailureTag(Error->sProviderType));
     uint32 Normal=MdoRecoveryRetryLimit(),Stream=MdoStreamRetryLimit();
-    bool Draft=MdoAgentsBrokenBody(L,Error) || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+    bool Draft=L->HeaderEof || MdoAgentsBrokenBody(L,Error) || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
         (Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft) ||
         (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered);
     uint32 Delay=Error->tDiagnostics.uRetryAfterMs;
@@ -308,6 +326,7 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     cstr Decision="not_retryable";
     if (O->TaskCallLimit && O->TaskCalls>=O->TaskCallLimit) Decision="task_call_limit";
     else if (!strcmp(Action,"check_request")) Decision="check_request";
+    else if (L->HeaderEofDisabled) Decision="header_eof_disabled";
     else if (Draft && !T.StreamLeft) Decision=Stream ? "stream_exhausted" : "stream_disabled";
     else if (Failure->eMode==XWORK_MODEL_RETRY_DENY &&
              (!strcmp(Action,"check_account") || !strcmp(Action,"check_allowance"))) Decision="provider_refusal";
@@ -342,7 +361,8 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
                 else Estimated=MdoTokenSum(Estimated,EstimatedOutput);
                 Used=MdoTokenSum(Used,Estimated);
             }
-        } else if (Error && (MdoAgentsBrokenBody(Lease,Error) || Error->tDiagnostics.bModelDataDelivered ||
+        } else if (Error && (Lease->HeaderEof || MdoAgentsBrokenBody(Lease,Error) ||
+                   Error->tDiagnostics.bModelDataDelivered ||
                    Error->eCode==XLLM_ERROR_OUTPUT_LIMIT || Error->eCode==XLLM_ERROR_TIMEOUT ||
                    Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE)) Used=Estimated=Reserved;
         xrtMutexLock(Owner->InstanceLock);

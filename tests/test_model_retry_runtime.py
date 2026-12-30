@@ -86,7 +86,7 @@ void ServiceInit(XS_HostInfo* Host)
         Error.eCode==XLLM_ERROR_TIMEOUT;
     xrtCancelDestroy(cancelled);
     printf("provider_gate=%u\n",gate);
-    const char* Names[]={"transient","network","daily","spending","balance","quota",
+    const char* Names[]={"transient","network","network-protected","daily","spending","balance","quota",
         "membership","authentication","service-quota","service-config","invalid","persistent-cancel","retry-after",
         "cancel","deadline","partial","hook-stop","partial-recover",
         "eof-protected","eof-recover","eof-exhausted",
@@ -344,7 +344,7 @@ class Model(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(raw)
             return
-        if name == 'network' and attempt == 1:
+        if name in ('network','network-protected') and attempt == 1:
             self.close_connection = True
             self.connection.shutdown(socket.SHUT_RDWR)
             return
@@ -478,7 +478,7 @@ def main():
             assert 'init_failed' not in output and 'client_failed' not in output, output
             assert 'provider_gate=1' in output, output[:1500]
             expected = {
-                'transient': (0, 'unknown', 3), 'network': (-1, 'network', 1),
+                'transient': (0, 'unknown', 3), 'network': (0, 'unknown', 2), 'network-protected': (-1, 'network', 1),
                 'daily': (-1, 'daily_token_limit', 1), 'balance': (-1, 'insufficient_balance', 1),
                 'spending': (-1, 'daily_spending_limit', 1), 'quota': (-1, 'quota_exceeded', 1),
                 'membership': (-1, 'membership_required', 1), 'authentication': (-1, 'authentication_failed', 1),
@@ -513,7 +513,7 @@ def main():
             # xwork admits one fresh correction. A direct xllm lease never does.
             empty = {'empty-recover','thinking-recover','whitespace-recover','empty-reset','empty-exhausted'}
             correction = empty | {'output-recover','output-exhausted','malformed-recover'}
-            streams = {'partial-recover','eof-recover','eof-exhausted',
+            streams = {'network','partial-recover','eof-recover','eof-exhausted',
                        'chat-overload','chat-cut','anthropic-overload',
                        'responses-text','responses-item','responses-tool','responses-exhausted','responses-wrapped'}
             expected.update({name:(0, 'unknown', 2) for name in empty})
@@ -578,6 +578,8 @@ def main():
             assert rows["cancel"]["cancel_ms"] < rows["cancel"]["first_delay"] == 1000
             assert rows["cancel"]["waits"] == 1
             assert rows["hook-stop"]["waits"]==1 and rows["long-recover"]["ms"]>=1800
+            assert rows["network"]["restarts"] == rows["network"]["waits"] == 1
+            assert rows["network"]["first_delay"] == 1000
             assert rows["eof-exhausted"]["restarts"]==2 and rows["budget-stall"]["ms"]>=1950
             for name in ("partial-recover","eof-recover"):
                 assert rows[name]["restarts"]==1 and rows[name]["deltas"]==2

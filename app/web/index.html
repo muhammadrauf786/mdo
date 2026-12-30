@@ -532,6 +532,7 @@
                   <div><label for="setting-stream-retries" data-i18n="settings.streamRetries">断流后重新生成次数</label><p data-i18n="settings.streamRetriesDescription">每轮默认 2 次，范围 0–10。仅重新生成中断的未完成回复，可能额外计费。设为 0 可关闭，独立于普通重试。</p></div>
                   <input id="setting-stream-retries" name="stream_retries" type="number" min="0" max="10" step="1" required>
                 </div>
+                <label class="setting-switch"><span><strong data-i18n="settings.headerEof">收到响应前断开时重新生成</strong><small data-i18n="settings.headerEofDescription">自定义模型请求已发出，却在收到任何响应前断开时，使用上方的断流次数重新生成当前回复。原请求可能已计费。</small></span><input name="regenerate_on_header_eof" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <label class="setting-switch"><span><strong data-i18n="settings.webSearchEnabled">允许联机搜索</strong><small data-i18n="settings.webSearchEnabledDescription">Agent 按权限策略调用「网络搜索」所选的服务。</small></span><input name="web_search" type="checkbox"><span class="switch-control" aria-hidden="true"></span></label>
                 <label class="setting-switch" id="settings-browser-use" hidden>
                   <span><strong data-i18n="settings.browserUse">启用 Browser Use</strong><small data-i18n="settings.browserUseDescription">允许 Agent 按权限操作内置浏览器。默认关闭，关闭时不向模型提供浏览器工具和提示词。</small><small role="status"></small></span>

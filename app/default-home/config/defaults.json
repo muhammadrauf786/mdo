@@ -30,6 +30,7 @@
       "model_request_timeout_seconds": 600,
       "recovery_retries": 10,
       "stream_retries": 2,
+      "regenerate_on_header_eof": true,
       "async_compaction": false,
       "max_parallel_tools": 4,
       "process_preview_kib": 32,

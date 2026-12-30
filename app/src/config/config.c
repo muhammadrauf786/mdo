@@ -612,6 +612,8 @@ static bool MdoConfigSettingsValidate(const xvalue* pSettings)
          !MdoConfigOutputPolicy(pAgent,NULL) ||
          (xrtValueObjectHas(pAgent,MdoConfigKey("recovery_retries")) &&
           (!MdoConfigUnsigned(xrtValueObjectGet(pAgent,MdoConfigKey("recovery_retries")),&iValue)||iValue>100u)) ||
+         (xrtValueObjectHas(pAgent,MdoConfigKey("regenerate_on_header_eof")) &&
+          !MdoConfigBool(pAgent,"regenerate_on_header_eof")) ||
          (xrtValueObjectHas(pAgent,MdoConfigKey("stream_retries")) &&
           (!MdoConfigUnsigned(xrtValueObjectGet(pAgent,MdoConfigKey("stream_retries")),&iValue)||iValue>10u)) ||
          !MdoConfigUnsigned(xrtValueObjectGet(pAgent,
@@ -1503,6 +1505,19 @@ static uint32 MdoConfigRetryLimit(cstr Key,uint32 Default,uint32 Max)
 
 uint32 MdoRecoveryRetryLimit(void) { return MdoConfigRetryLimit("recovery_retries",10u,100u); }
 uint32 MdoStreamRetryLimit(void) { return MdoConfigRetryLimit("stream_retries",2u,10u); }
+
+bool MdoRegenerateOnHeaderEof(void)
+{
+    if (!g_MdoConfig.Initialized) return false;
+    xrtMutexLock(g_MdoConfig.Lock);
+    const xvalue* Settings=xrtValueObjectGet(g_MdoConfig.Effective,MdoConfigKey("settings"));
+    const xvalue* Agent=xrtValueObjectGet(Settings,MdoConfigKey("agent"));
+    const xvalue* Value=xrtValueObjectGet(Agent,MdoConfigKey("regenerate_on_header_eof"));
+    bool Enabled=true;
+    if (Value && !xrtValueGetBool(Value,&Enabled)) Enabled=false;
+    xrtMutexUnlock(g_MdoConfig.Lock);
+    return Enabled;
+}
 
 bool MdoConfigGetAgentSettings(MdoConfigAgentSettings* pSettings)
 {

@@ -568,11 +568,11 @@ static char* MdoEventsRecordWithHistory(const MdoSessionEventBridge* Bridge,
         if (!History) MdoEventsFailure(Event,&Failure);
         if (!History && Bridge->Retry) {
             Failure.Retry=*Bridge->Retry;
-            /* A broken HTTP body can use the stream budget before delivery.
-             * Use the matched attempt's decision, never guess from HTTP 200. */
+            /* Match the actual policy decision even before the first model event. */
             if (Event->eKind==XWORK_EVENT_ERROR && !Failure.Delivered && !Failure.Reason[0] &&
                 (!strcmp(Failure.Retry.Decision,"stream_exhausted") ||
-                 !strcmp(Failure.Retry.Decision,"stream_disabled")))
+                 !strcmp(Failure.Retry.Decision,"stream_disabled") ||
+                 !strcmp(Failure.Retry.Decision,"header_eof_disabled")))
                 MdoEventsLabel(Failure.Reason,sizeof(Failure.Reason),xrtStrView(Failure.Retry.Decision));
         }
         if (!MdoSessionWriteModelFailure(Object,History ? &History->ModelFailure : &Failure)) goto done;

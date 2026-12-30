@@ -52,10 +52,21 @@ class Provider(BaseHTTPRequestHandler):
             assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
         self.calls[key] += 1
         n = self.calls[key]
+        if key == 'header-after-write' and n > 1:
+            results = [item for item in request['input'] if item.get('type') == 'function_call_output']
+            assert [item['call_id'] for item in results] == ['before-header'], results
+        if key == 'header-partial':
+            self.wfile.write(b'HTTP/1.1 403 Forbidden\r\nContent-')
+            self.close_connection = True
+            return
+        if ((key == 'header-after-write' and n == 2) or key.startswith('header-close-')):
+            assert not self.headers.get('Idempotency-Key')
+            self.close_connection = True
+            return
         if key == 'written-before-cut' and n > 1:
             results = [item for item in request['input'] if item.get('type') == 'function_call_output']
             assert [item['call_id'] for item in results] == ['prior-write'], results
-        if ((key in ('stream-stall','stream-wrapped','stream-internal','stream-body') and n==1)
+        if ((key in ('stream-stall','stream-wrapped','stream-internal','stream-body','body-independent') and n==1)
                 or key.startswith('stream-broken-') or (key=='written-before-cut' and n==2)):
             # The forwarder started an output item, but never sent text.
             raw = b'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg","content":[]}}\n\n'
@@ -63,7 +74,7 @@ class Provider(BaseHTTPRequestHandler):
                 raw += b'data: {"type":"response.failed","response":{"error":{"type":"api_error","code":"server_error","message":"private-fixture-detail"}}}\n\n'
             if key == 'stream-internal':
                 raw += b'data: {"type":"response.failed","response":{"error":{"type":"relay_failure","code":"internal_server_error","message":"private-fixture-detail"}}}\n\n'
-            broken = key in ('stream-body','written-before-cut') or key.startswith('stream-broken-')
+            broken = key in ('stream-body','body-independent','written-before-cut') or key.startswith('stream-broken-')
             if broken:
                 raw = b': setup\n\n'
                 self.close_connection = True
@@ -129,6 +140,9 @@ class Provider(BaseHTTPRequestHandler):
             body['usage'] = dict(input_tokens=99999, output_tokens=1, total_tokens=100000)
             body['output'] = [dict(type='function_call', name='write', call_id='token-marker',
                 arguments=json.dumps(dict(path='budget.txt', content='x', mode='append')))]
+        elif key == 'header-after-write' and n == 1:
+            body['output'] = [dict(type='function_call', name='write', call_id='before-header',
+                arguments=json.dumps(dict(path='before-header.txt', content='x', mode='append')))]
         elif key == 'written-before-cut' and n == 1:
             body['output'] = [dict(type='function_call', name='write', call_id='prior-write',
                 arguments=json.dumps(dict(path='stream-once.txt', content='x', mode='append')))]
@@ -406,6 +420,84 @@ def check_streams(port, home):
     print('PASS separate stream retries, failure receipts, manual resume and task call cap', flush=True)
 
 
+def check_header_eof(port, home):
+    def configure(stream=2, enabled=True, calls=0, ordinary=10, tokens=0):
+        _, headers = api(port, 'GET', '/api/v1/settings')
+        agent = dict(recovery_retries=ordinary, stream_retries=stream, max_task_model_calls=calls,
+                     regenerate_on_header_eof=enabled, max_task_tokens=tokens)
+        api(port, 'PATCH', '/api/v1/settings/settings', dict(schema_version=1, patch=dict(agent=agent)), headers['etag'])
+
+    def start_case(key):
+        path = create(port)
+        run, _ = api(port, 'POST', path + '/runs', dict(prompt=key))
+        return path, run
+
+    def events(path):
+        response, _ = api(port, 'GET', path + '/events?after=0&limit=32')
+        return response['items']
+
+    path, run = start_case('header-after-write')
+    done = terminal(port, run)
+    assert done['state'] == 'succeeded' and Provider.calls['header-after-write'] == 3, done
+    assert done['turn_calls'] == 3 and done['turn_stream_retries'] == 1 and not done['turn_retries'], done
+    assert done['turn_estimated_tokens'] > 0 and (home/'workspace/before-header.txt').read_bytes() == b'x'
+    history = events(path)
+    assert sum(x['kind'] == 'tool_done' and x['success'] for x in history) == 1
+    wait = next(x for x in history if x.get('model_retry_after_ms'))
+    f = wait['model_failure']
+    assert wait['model_wait_kind'] == 'waiting_stream' and wait['model_retry_after_ms'] >= 1000, wait
+    assert f['transport_phase'] == 'headers' and f['transport_error'] == 'unexpected_eof'
+    assert f['retry']['decision'] == 'stream_wait' and f['retry']['ordinary_left'] == 10
+    assert f['retry']['stream_left'] == 2 and not f['response_status'] and not f['delivered']
+    print('PASS EOF before headers: committed write and its receipt reused exactly once', flush=True)
+
+    for key, settings, count, reason in (
+        ('header-close-limit', dict(ordinary=0), 3, 'stream_exhausted'),
+        ('header-close-off', dict(enabled=False), 1, 'header_eof_disabled'),
+        ('header-close-zero', dict(stream=0), 1, 'stream_disabled'),
+        ('header-partial', {}, 1, 'network'),
+        ('header-close-budget', dict(calls=1), 1, 'mdo_task_call_limit'),
+        ('header-close-tokens', dict(tokens=7500), 1, 'mdo_task_token_limit'),
+    ):
+        configure(**settings)
+        path, run = start_case(key)
+        done = terminal(port, run)
+        assert done['recovery_reason'] == reason and Provider.calls[key] == count, (key, done)
+        assert not done['turn_retry_at'] and not done['turn_retries'] and not done['turn_auto_resumes']
+        assert done['turn_stream_retries'] == count-1
+        history = events(path)
+        if reason in ('header_eof_disabled', 'stream_disabled', 'stream_exhausted'):
+            failure = next(x['model_failure'] for x in history if x['kind'] == 'error')
+            assert failure['retry']['decision'] == failure['reason'] == reason, failure
+        if reason == 'stream_exhausted':
+            waits = [x['model_retry_after_ms'] for x in history if x.get('model_retry_after_ms')]
+            assert waits == [1000, 2000], waits
+            view, _ = api(port, 'GET', path + '/recovery')
+            resumed, _ = api(port, 'POST', path + '/resume',
+                dict(turn_run_id=view['turn_run_id'], recovery_token=view['recovery_token'], decisions=[]))
+            again = terminal(port, resumed)
+            assert again['turn_stream_retries'] == 2 and Provider.calls[key] == 4, again
+    configure(enabled=False)
+    path, run = start_case('body-independent')
+    done = terminal(port, run)
+    assert done['state'] == 'succeeded' and done['turn_stream_retries'] == 1
+    assert Provider.calls['body-independent'] == 2
+    configure()
+    path, run = start_case('header-close-stop')
+    deadline = time.monotonic() + 10
+    while True:
+        current, _ = api(port, 'GET', '/api/v1/runs/' + run['id'])
+        if current['execution_state'] == 'waiting_stream':
+            break
+        assert not current['terminal'] and time.monotonic() < deadline, current
+        time.sleep(.04)
+    api(port, 'DELETE', '/api/v1/runs/' + run['id'])
+    stopped = terminal(port, run)
+    assert stopped['state'] == 'cancelled' and not stopped['turn_retry_at'] and not stopped['turn_stream_retries']
+    assert Provider.calls['header-close-stop'] == 1
+    print('PASS header EOF backoff, exhaustion, resume, opt-out, partial headers, task cap and stop', flush=True)
+
+
 def check_drafts(port):
     for key, action in [('truncated', 'continue_text'), ('filtered', 'review_filter')]:
         path = create(port)
@@ -568,6 +660,7 @@ def main():
                 print('PASS single dispatch with separate transport retry', flush=True)
                 check_retry_limit(port)
                 check_streams(port, home)
+                check_header_eof(port, home)
                 check_tokens(port, home)
                 check_drafts(port)
                 check_repetition(port, home)
