@@ -160,6 +160,17 @@ static xwork_model_admission MdoAgentsAdmit(void* Data, const xwork_model_view* 
     return Decision;
 }
 
+/* HTTP success followed by a broken body, before the first model event.
+ * Regenerate only direct custom drafts. Other routes own their receipts. */
+static bool MdoAgentsBrokenBody(const MdoAgentModelLease* Lease, const xllm_error* Error)
+{
+    const xllm_diagnostics* D = &Error->tDiagnostics;
+    return !Lease->Online && !Lease->Summary && !Lease->Owner->ExternalAcquire &&
+        Error->eCode == XLLM_ERROR_NETWORK && !D->bModelDataDelivered &&
+        D->uResponseStatus == 200 && !strcmp(D->sTransportPhase,"body") &&
+        !strcmp(D->sTransportError,"http_protocol") && !Error->sProviderCode[0] && !Error->sProviderType[0];
+}
+
 static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Exchanged,
     xwork_model_failure* Failure)
 {
@@ -213,7 +224,8 @@ static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Excha
      * predecessor already has a receipt. Only xwork may decide to discard it,
      * before a tool is dispatched. Never rotate a key on ambiguous upload. */
     bool Stalled=Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft;
-    if (Exchanged && (Stalled || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+    bool Broken=MdoAgentsBrokenBody(Lease,Error);
+    if (Exchanged && (Stalled || Broken || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
         (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered))) {
         if (!Lease->Summary) {
             if (Failure->eMode!=XWORK_MODEL_RETRY_DEFAULT) return;
@@ -229,6 +241,7 @@ static void MdoAgentsFailurePolicy(void* Data,const xllm_error* Error,bool Excha
             xrtMutexUnlock(Lease->Owner->InstanceLock);
             Failure->eMode=Allowed ? XWORK_MODEL_RETRY_STREAM : XWORK_MODEL_RETRY_DENY;
             Failure->uStreamRetryLimit=Limit;
+            if (Broken && Failure->uMinimumDelayMs<1000u) Failure->uMinimumDelayMs=1000u;
             return;
         }
         if (Lease->Online) {
@@ -281,7 +294,7 @@ static void MdoAgentsModelFailure(void* Data,const xllm_error* Error,bool Exchan
     strcpy(T.Code,MdoSessionFailureTag(Error->sProviderCode));
     strcpy(T.Type,MdoSessionFailureTag(Error->sProviderType));
     uint32 Normal=MdoRecoveryRetryLimit(),Stream=MdoStreamRetryLimit();
-    bool Draft=Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
+    bool Draft=MdoAgentsBrokenBody(L,Error) || Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE ||
         (Error->eCode==XLLM_ERROR_TIMEOUT && Error->tDiagnostics.bOpenDraft) ||
         (Error->eCode==XLLM_ERROR_NETWORK && Error->tDiagnostics.bModelDataDelivered);
     uint32 Delay=Error->tDiagnostics.uRetryAfterMs;
@@ -329,7 +342,7 @@ static void MdoAgentsReleaseModel(void* Data, xllm_result Result,
                 else Estimated=MdoTokenSum(Estimated,EstimatedOutput);
                 Used=MdoTokenSum(Used,Estimated);
             }
-        } else if (Error && (Error->tDiagnostics.bModelDataDelivered ||
+        } else if (Error && (MdoAgentsBrokenBody(Lease,Error) || Error->tDiagnostics.bModelDataDelivered ||
                    Error->eCode==XLLM_ERROR_OUTPUT_LIMIT || Error->eCode==XLLM_ERROR_TIMEOUT ||
                    Error->eCode==XLLM_ERROR_INCOMPLETE_RESPONSE)) Used=Estimated=Reserved;
         xrtMutexLock(Owner->InstanceLock);

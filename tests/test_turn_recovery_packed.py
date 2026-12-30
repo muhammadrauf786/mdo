@@ -52,21 +52,27 @@ class Provider(BaseHTTPRequestHandler):
             assert len(prompts) == (2 if key == 'new-turn' else 1), prompts
         self.calls[key] += 1
         n = self.calls[key]
-        if key in ('stream-stall','stream-wrapped') and n==1:
+        if (key in ('stream-stall','stream-wrapped','stream-internal','stream-body') and n==1) or key.startswith('stream-broken-'):
             # The forwarder started an output item, but never sent text.
             raw = b'data: {"type":"response.output_item.added","output_index":0,"item":{"type":"message","id":"msg","content":[]}}\n\n'
             if key == 'stream-wrapped':
                 raw += b'data: {"type":"response.failed","response":{"error":{"type":"api_error","code":"server_error","message":"private-fixture-detail"}}}\n\n'
+            if key == 'stream-internal':
+                raw += b'data: {"type":"response.failed","response":{"error":{"type":"relay_failure","code":"internal_server_error","message":"private-fixture-detail"}}}\n\n'
+            broken = key=='stream-body' or key.startswith('stream-broken-')
+            if broken:
+                raw = b': setup\n\n'
+                self.close_connection = True
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
-            self.send_header('Content-Length', str(len(raw) + (100 if key=='stream-stall' else 0)))
+            self.send_header('Content-Length', str(len(raw) + (100 if broken or key=='stream-stall' else 0)))
             self.end_headers()
             self.wfile.write(raw)
             self.wfile.flush()
             if key=='stream-stall':
                 time.sleep(6)  # fixture supplier timeout is 5 seconds
             return
-        if key.startswith('stream-') and (key not in ('stream-once','stream-stall','stream-wrapped') or n == 1):
+        if key.startswith('stream-') and (key not in ('stream-once','stream-stall','stream-wrapped','stream-internal','stream-body') or n == 1):
             assert 'unfinished-draft' not in str(request)
             raw = b'data: {"type":"response.output_text.delta","delta":"unfinished-draft"}\n\n'
             self.send_response(200)
@@ -326,7 +332,7 @@ def check_streams(port, home):
     _, done = submit('stream-once')
     assert done['turn_retries'] == 0 and done['turn_stream_retries'] == 1, done
     assert done['turn_state'] == 'completed' and Provider.calls['stream-once'] == 2, done
-    for key in ('stream-stall','stream-wrapped'):
+    for key in ('stream-stall','stream-wrapped','stream-internal','stream-body'):
         path, done = submit(key)
         assert done['turn_state']=='completed' and Provider.calls[key]==2, done
         assert done['turn_retries']==0 and done['turn_stream_retries']==1, done
@@ -337,8 +343,20 @@ def check_streams(port, home):
         assert f['retry']['stream_left']==1 and f['retry']['ordinary_left']==0, f
         if key=='stream-wrapped':
             assert f['retry']['code']=='server_error' and f['retry']['type']=='api_error', f
-        else:
+        elif key=='stream-stall':
             assert f['duration_ms']>=4800 and f['response_status']==200, f
+        elif key=='stream-internal':
+            assert f['retry']['code']=='internal_server_error', f
+        else:
+            assert f['response_status']==200, f
+    _, cut = submit('stream-broken-limit')
+    assert cut['recovery_reason']=='stream_exhausted' and Provider.calls['stream-broken-limit']==2, cut
+    assert cut['turn_stream_retries']==1 and not cut['turn_retry_at'], cut
+    configure(3, 0)
+    _, cut = submit('stream-broken-disabled')
+    assert Provider.calls['stream-broken-disabled']==1 and not cut['turn_retry_at'], cut
+    assert not cut['turn_stream_retries'] and not cut['turn_retries'], cut
+    configure(0, 1)
     path, failed = submit('stream-cut')
     assert failed['recovery_reason'] == 'stream_exhausted' and not failed['turn_retry_at'], failed
     view, _ = api(port, 'GET', path + '/recovery')

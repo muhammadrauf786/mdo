@@ -232,7 +232,9 @@ const char* MdoModelErrorMessage(const xllm_error* Error)
  * The caller still has to prove delivery, identity and side-effect safety. */
 cstr MdoModelStreamReason(xllm_error_code Code, const xllm_diagnostics* Diagnostics, uint32 Used)
 {
-    if (!Diagnostics->bModelDataDelivered) return NULL;
+    if (!Diagnostics->bModelDataDelivered &&
+        !(Used && Code==XLLM_ERROR_NETWORK && Diagnostics->uResponseStatus==200 &&
+          !strcmp(Diagnostics->sTransportPhase,"body") && !strcmp(Diagnostics->sTransportError,"http_protocol"))) return NULL;
     if (Code==XLLM_ERROR_TIMEOUT) return "stream_timeout";
     if (Code!=XLLM_ERROR_NETWORK && Code!=XLLM_ERROR_INCOMPLETE_RESPONSE) return NULL;
     uint32 Limit=MdoStreamRetryLimit();
