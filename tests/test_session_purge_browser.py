@@ -13,6 +13,7 @@ from manual_live_probe_qa import Proxy as LiveProxy
 from test_api_runtime import request
 from test_packed_home_lease import site, start, stop, wait_bootstrap, release_packed_copies
 from browser_result import ResultParser
+from test_packed_queue_start_recovery import configure_model
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,7 +46,17 @@ class Proxy(BaseHTTPRequestHandler):
             self.send_response(response.status)
             for key, value in response.getheaders():
                 if key.lower() not in ("connection", "transfer-encoding", "content-length"): self.send_header(key, value)
-            self.send_header("Content-Length", str(len(raw))); self.end_headers(); self.wfile.write(raw)
+            self.send_header("Content-Length", str(len(raw)))
+            try:
+                self.end_headers()
+                self.wfile.write(raw)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                # Navigating away cancels reads and long polls. Still surface
+                # any lost DELETE, purge or other mutation acknowledgement.
+                poll = (self.path == "/api/v1/application/call" and body and
+                        json.loads(body).get("method") in ("client.poll", "events.read"))
+                if self.command not in ("GET", "HEAD") and not poll:
+                    raise
         finally: upstream.close()
 
     def reply(self, status, raw, kind):
@@ -59,11 +70,14 @@ def run(packed, browser, action="purge", menu="header", unselected=False):
     with tempfile.TemporaryDirectory(prefix="mdo-session-purge-browser-") as temporary:
         base = Path(temporary); native, port = site(base, "native", packed)
         home = base / "home"
-        process = start(native, packed, home, dict(os.environ, MDO_HOME=str(home)))
+        process = start(native, packed, home, dict(os.environ, MDO_HOME=str(home), MDO_QUEUE_FIXTURE_KEY="unused-offline-fixture"))
         proxy = None
         try:
             wait_bootstrap(process, port, native / "packed.log")
-            status, _, raw = request(port, "POST", "/api/v1/sessions", body=json.dumps({"project_id": "default", "title": "Disposable browser delete"}).encode(), headers={"Content-Type": "application/json"})
+            # A clean Home has no selected model. Session creation needs a
+            # valid local profile even though these tests never start a run.
+            configure_model(port, "http://127.0.0.1:1/v1")
+            status, _, raw = request(port, "POST", "/api/v1/sessions", body=json.dumps({"project_id": "default", "model_id": "queue-fixture", "title": "Disposable browser delete"}).encode(), headers={"Content-Type": "application/json"})
             assert status == 201, raw
             item = json.loads(raw)["data"]; session_path = "/api/v1/projects/default/sessions/" + item["id"]
             selected_id = item["id"]
@@ -71,7 +85,7 @@ def run(packed, browser, action="purge", menu="header", unselected=False):
                 tag = request(port, "GET", session_path)[1]["etag"]
                 assert request(port, "DELETE", session_path, headers={"If-Match": tag})[0] == 200
             if unselected:
-                status, _, raw = request(port, "POST", "/api/v1/sessions", body=json.dumps({"project_id": "default", "title": "Keep selected"}).encode(), headers={"Content-Type": "application/json"})
+                status, _, raw = request(port, "POST", "/api/v1/sessions", body=json.dumps({"project_id": "default", "model_id": "queue-fixture", "title": "Keep selected"}).encode(), headers={"Content-Type": "application/json"})
                 assert status == 201, raw
                 selected_id = json.loads(raw)["data"]["id"]
             proxy = ThreadingHTTPServer(("127.0.0.1", 0), Proxy)

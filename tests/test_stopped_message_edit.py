@@ -22,7 +22,7 @@ def main():
     parser.add_argument('--host', type=Path, default=ROOT / '.build/host/xs.exe')
     parser.add_argument('--browser-script', type=Path, default=ROOT / 'tests/fixtures/stopped-message-edit-browser.cjs')
     parser.add_argument('--evidence-name', default='stopped-message-edit-qa')
-    parser.add_argument('--expected-calls', type=int, default=4)
+    parser.add_argument('--expected-calls', type=int, default=5)
     parser.add_argument('--no-model-hold', action='store_true')
     parser.add_argument('--hold-all-model-calls', action='store_true')
     args = parser.parse_args()
@@ -77,7 +77,7 @@ def main():
             text = log.read_text(encoding='utf-8', errors='replace')
             assert text.count('EDIT_MODEL_CALL=') == args.expected_calls, text[-5000:]
             (evidence / 'failure.png').unlink(missing_ok=True)
-            print('PASS native stop/edit/resend, immediate bubble, metadata rebase, tail replacement, exactly one run per edit')
+            print('PASS native stop/edit/resend, immediate bubble, metadata rebase, tail replacement, one run per edit or explicit menu retry')
         finally:
             if process and process.poll() is None:
                 process.terminate()

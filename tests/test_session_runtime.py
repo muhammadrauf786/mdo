@@ -695,6 +695,10 @@ void ServiceInit(XS_HostInfo *host) {
         probe.SawClearPrompt ? 1 : 0, probe.SawClearAnswer ? 1 : 0);
     stale = MdoSessionLoad("project-alpha", session_id, &error);
     if (stale == NULL) goto done;
+    /* A read handle can own the runtime after the task has ended. Reject
+     * the write explicitly as transient, without changing the revision. */
+    if (MdoSessionMoveToTrash(stale, &error) || error.eCode != XWORK_ERROR_CONTEXT ||
+        strcmp(error.sMessage, MDO_SESSION_RUNTIME_BUSY_ERROR)) goto done;
     if (!MdoSessionRename(session, "Renamed durable session", &error) ||
         !MdoSessionSetPinned(session, true, &error)) goto done;
     Search("search_active", "RENAMED durable",

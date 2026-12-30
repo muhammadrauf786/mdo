@@ -123,7 +123,23 @@ const assert=require('node:assert/strict');const fs=require('node:fs');
   assert.equal((await missing.json()).error.code,'session_message_changed');
   assert.equal(await finalRow.count(),1);
   await page.screenshot({path:dir+'/replaced.png',fullPage:true});
-  assert.deepEqual(errors,[]);fs.writeFileSync(dir+'/browser.json',JSON.stringify({passed:true,immediate:true,oneBubble:true,metadataRebase:true,appendedTailReplaced:true,missingSourceRejected:true,cancelPendingRetainsInput:true,invalidTokensRejected:true,lostCutAcknowledgementRecovered:true,legacyRevisionFence:true,staleReceiptRejected:true,errors},null,2));
+  const more=page.locator('#timeline [data-timeline-action$="/more"]').last();
+  const retry=page.locator('#timeline [data-timeline-action$="/retry"]').last();
+  await more.waitFor();
+  assert.equal(await retry.isVisible(),false);
+  await more.click();await retry.waitFor();
+  await page.screenshot({path:dir+'/retry-menu.png',fullPage:true});
+  await page.keyboard.press('Escape');
+  assert.equal(await retry.isVisible(),false);
+  await more.click();await page.locator('#prompt').click();
+  assert.equal(await retry.isVisible(),false);
+  assert.equal((fs.readFileSync(dir+'/runtime.log','utf8').match(/EDIT_MODEL_CALL=/g)||[]).length,4);
+  await more.click();await retry.click();
+  await page.waitForFunction(()=>document.body.innerText.includes('已在当前会话重试'));
+  await page.waitForFunction(()=>!document.querySelector('#send[data-action="stop"]'));
+  await finalRow.waitFor();
+  assert.equal(await page.locator('#timeline .timeline-item[data-kind="user"]').count(),1);
+  assert.deepEqual(errors,[]);fs.writeFileSync(dir+'/browser.json',JSON.stringify({passed:true,immediate:true,oneBubble:true,metadataRebase:true,appendedTailReplaced:true,missingSourceRejected:true,retryOnlyFromMenu:true,cancelPendingRetainsInput:true,invalidTokensRejected:true,lostCutAcknowledgementRecovered:true,legacyRevisionFence:true,staleReceiptRejected:true,errors},null,2));
   console.log('PASS stop/edit/resend, pending before gated cut, metadata rebase, queue deduplication, newer tail replaced, removed source refused');
  }catch(error){release?.();console.error(error);console.error((await page.locator('body').innerText()).slice(-5000));await page.screenshot({path:dir+'/failure.png',fullPage:true});throw error;}
  finally{await browser.close();}

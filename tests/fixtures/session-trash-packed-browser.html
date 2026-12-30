@@ -32,7 +32,19 @@ try {
   assert(frame.contentWindow.location.hash === route, "cancel must preserve the selected session");
   let proof = await (await fetch("/__qa/proof")).json();
   assert(proof.trashes === 0 && proof.status === "active", "cancel must not trash data");
-  await openTrash(); doc.querySelector("#confirm-session-action").click();
+  await openTrash();
+  // Simulate a different window updating the sidebar row after confirmation
+  // opened. The first DELETE must be refused and the fresh one must succeed.
+  if (menu === "sidebar") {
+    const path = "/api/v1/projects/default/sessions/" + session;
+    const token = (await fetch("/api/v1/bootstrap")).headers.get("X-Mdo-Write-Token");
+    const etag = (await fetch(path)).headers.get("ETag");
+    const changed = await fetch(path, { method: "PATCH", headers: {
+      "If-Match": etag, "X-Mdo-Write-Token": token, "Content-Type": "application/json" },
+      body: JSON.stringify({ title: "Renamed during confirmation" }) });
+    assert(changed.ok && changed.headers.get("ETag") !== etag, "metadata change did not commit");
+  }
+  doc.querySelector("#confirm-session-action").click();
   if (selected === session) {
     await until(() => frame.contentWindow.location.hash.endsWith("/new"), "trashed selected session did not navigate to new task");
     assert(doc.querySelector("#composer").hasAttribute("data-new-task"), "composer still targets the trashed session");
@@ -48,8 +60,10 @@ try {
   await until(() => !doc.querySelector("#prompt").disabled, "remaining composer is not usable");
   assert(!doc.querySelector("#session-list .session-read-notice"), "sidebar requires a manual reread");
   proof = await (await fetch("/__qa/proof")).json();
-  assert(proof.trashes === 1 && proof.session_status === 200 && proof.status === "trash", "trash must retain the recoverable session");
+  assert(proof.trashes === (menu === "sidebar" ? 2 : 1) && proof.session_status === 200 &&
+    proof.status === "trash", "trash must retain the recoverable session after the expected attempts");
   result.textContent = JSON.stringify({ passed: true, menu, selected_session: selected === session,
-    confirmation_cancel: true, navigation_correct: true, composer_usable: true, recoverable_session: true });
+    confirmation_cancel: true, navigation_correct: true, composer_usable: true, recoverable_session: true,
+    stale_revision_refreshed: menu === "sidebar" });
 } catch (error) { result.textContent = JSON.stringify({ passed: false, error: error.message, stack: error.stack }); }
 </script>
