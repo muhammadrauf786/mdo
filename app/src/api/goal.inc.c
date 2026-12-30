@@ -753,11 +753,12 @@ bool MdoApiGoalRoute(MdoApiContext* Context)
     MdoGoal Goal;
     uint16 Failure = 0u;
     bool BudgetOnly = false;
-    char Cancel[MDO_RUN_ID_CAPACITY] = {0};
+    char Cancel[MDO_RUN_ID_CAPACITY] = {0}, PreviousAttempt[MDO_RUN_ID_CAPACITY] = {0};
     xrtMutexLock(g_MdoQueueLock);
     if (!MdoGoalRead(Project, Session, &Goal)) Failure = 503u;
     else if (Write && Goal.Revision != Expected) Failure = 412u;
     else if (Write) {
+        snprintf(PreviousAttempt, sizeof(PreviousAttempt), "%s", Goal.InterruptedRun);
         char Action[16];
         size_t Fields = xrtValueCount(Body.Value);
         bool Valid = xrtValueType(Body.Value) == XVALUE_OBJECT &&
@@ -841,6 +842,10 @@ bool MdoApiGoalRoute(MdoApiContext* Context)
         }
     }
     xrtMutexUnlock(g_MdoQueueLock);
+    /* A manual continuation, replacement or clear supersedes the previous
+     * goal timer. The attempt compare protects interleaved user turns. */
+    if (!Failure && !BudgetOnly && PreviousAttempt[0] && MdoTurnPause(Project, Session, PreviousAttempt))
+        MdoApiQueueSchedule(Project, Session, true);
     if (!Failure && Cancel[0]) {
         /* Cancel only the persisted owner, never an unrelated user turn. */
         MdoRunInfo Live = {.Size = sizeof(Live)};

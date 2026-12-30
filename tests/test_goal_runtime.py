@@ -118,7 +118,7 @@ def check(host):
                 self.wfile.write(data)
                 return
             if current["role"] == "user" and "deferred goal fixture" in content:
-                name = "paused" if "deferred goal fixture paused" in content else "auto"
+                name = content.split("deferred goal fixture ", 1)[1].split()[0]
                 assert sum(m["role"]=="user" for m in payload["messages"]) == 1
                 deferred.setdefault(name, []).append(content)
                 if len(deferred[name]) == 1:
@@ -509,7 +509,7 @@ def check(host):
 
                     # The scheduled retry must adopt only the rejected goal round,
                     # and must not resubmit the objective as a second user turn.
-                    for name in ("paused", "auto"):
+                    for name in ("paused", "cleared", "manual", "auto"):
                         path = session("Deferred " + name)
                         create(path, "deferred goal fixture " + name, token_budget=15)
                         wait_for(lambda: state(path, "waiting"), "Goal rejection not settled")
@@ -517,6 +517,13 @@ def check(host):
                         assert saved["resume_required"] and saved["turn_retry_at"] > 0, saved
                         if name == "paused":
                             call("POST", path + "/recovery/pause", {"turn_run_id": saved["turn_run_id"]})
+                        elif name == "cleared":
+                            _, fields = call("GET", path + "/goal")
+                            call("PUT", path + "/goal", {"action": "clear"}, etag=fields["etag"])
+                            assert not call("GET", path + "/recovery")[0]["data"]["turn_retry_at"]
+                        elif name == "manual":
+                            resume(path)
+                            wait_for(lambda: state(path, "budget_limited"), "Manual resume waited for timer", timeout=8)
                         else:
                             recovered = wait_for(lambda: state(path, "budget_limited"),
                                                  "Delayed goal retry did not recover", timeout=26)
@@ -525,6 +532,7 @@ def check(host):
                             assert sum(e["kind"] == "agent_start" for e in events) == 2, events
                             assert sum(e["kind"] == "model_done" for e in events) == 1, events
                     assert len(deferred["paused"]) == 1 and len(deferred["auto"]) == 2, deferred
+                    assert len(deferred["cleared"]) == 1 and len(deferred["manual"]) == 2, deferred
                     assert deferred["auto"][0] == deferred["auto"][1], deferred
 
                     denied = [session(f"403 recovery {index}") for index in range(3)]
