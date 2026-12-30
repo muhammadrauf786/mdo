@@ -27,7 +27,7 @@ import { modelRetryNode, modelRetryInlineNode, updateModelRetryCountdowns } from
 import { createStreamScroll } from "./stream-scroll.js";
 import { appendTurnChanges, createTurnChanges } from "./turn-changes.js";
 import { conversationTurnActions } from "./turn-actions.js";
-import { messageActionIcon as actionIcon, messageActionButton, messageCopyButton } from "./message-actions.js";
+import { messageActionIcon as actionIcon, messageActionButton, messageCopyButton, messageRetryMenu } from "./message-actions.js";
 
 // Live disclosures keep their interactive shell while their contents change.
 // Replacing a summary between pointer press and release loses the activation.
@@ -926,11 +926,7 @@ function timelineActionsNode(item, handlers, projectId, sessionId, writable) {
         t("timeline.retryTurn", {}, "重试此回合"), "retry", `${item.key}/retry`,
         handlers, sessionKey, () => handlers.onRetry(retryPrompt.sequence, retryPrompt.text,
           retryPrompt.attachments ?? [], owner, () => resolveTimelineActionText(retryPrompt, owner), retryPrompt.sourceEventId));
-      if (draft) {
-        retry.classList.add("timeline-draft-button");
-        retry.append(t("timeline.retry", {}, "重试"));
-      }
-      actions.append(retry);
+      actions.append(messageRetryMenu(retry, `${item.key}/more`));
     }
   }
   if (wholeTurn) {

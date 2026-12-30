@@ -39,6 +39,7 @@ try {
   for (const suffix of ["/edit", "/retry", "/fork"]) {
     const button = document.querySelector(`[data-timeline-action$="${suffix}"]`);
     if (!button) throw new Error(`missing action ${suffix}`);
+    if (suffix === "/retry") document.querySelector('[data-timeline-action$="/more"]').click();
     button.click();
     await new Promise((resolve) => setTimeout(resolve, 0));
   }

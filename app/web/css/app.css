@@ -870,6 +870,11 @@ select:focus-visible,
 .timeline-item[data-kind="user"] .timeline-actions { justify-content: flex-end; }
 .timeline-actions button { display: inline-grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--muted); cursor: pointer; }
 .timeline-actions .icon { width: 16px; height: 16px; }
+.timeline-more { display: flex; }
+.timeline-more > button[aria-expanded="true"] { background: var(--surface-hover); color: var(--ink); }
+.timeline-retry-menu { position: fixed; z-index: 50; width: max-content; min-width: min(152px, calc(100vw - 16px)); }
+.timeline-retry-menu button[role="menuitem"] { display: flex; width: 100%; min-height: 36px; height: auto; padding: 6px 10px; color: var(--ink); font-size: 13px; }
+.timeline-retry-menu button[role="menuitem"] .icon { flex: none; color: var(--muted); }
 .timeline-draft-note { flex: 1 0 100%; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .timeline-actions button.timeline-draft-button { display: inline-flex; align-items: center; gap: 5px; width: auto; max-width: 100%; height: auto; min-height: 32px; padding: 5px 9px; color: var(--ink); background: var(--surface-hover); font-size: 13px; }
 .timeline-actions button:hover, .timeline-actions button:focus-visible { background: var(--surface-hover); color: var(--ink); }

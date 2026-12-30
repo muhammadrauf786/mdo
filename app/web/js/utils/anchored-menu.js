@@ -51,16 +51,21 @@ export function trackAnchoredMenu(menu, anchor, options) {
   const win = menu.ownerDocument.defaultView;
   const update = () => positionAnchoredMenu(menu, anchor, options);
   const onScroll = event => { if (!menu.contains(event.target)) update(); };
+  const onPointer = event => {
+    if (!menu.contains(event.target) && !anchor.contains(event.target)) options.onOutside();
+  };
   const observer = new win.MutationObserver(() => {
     if (!menu.isConnected || !anchor.isConnected) stop();
   });
   function stop() {
     observer.disconnect();
+    if (options?.onOutside) win.removeEventListener("pointerdown", onPointer, true);
     win.removeEventListener("resize", update);
     win.removeEventListener("scroll", onScroll, true);
     win.visualViewport?.removeEventListener("resize", update);
     win.visualViewport?.removeEventListener("scroll", update);
   }
+  if (options?.onOutside) win.addEventListener("pointerdown", onPointer, true);
   win.addEventListener("resize", update);
   win.addEventListener("scroll", onScroll, true);
   win.visualViewport?.addEventListener("resize", update);

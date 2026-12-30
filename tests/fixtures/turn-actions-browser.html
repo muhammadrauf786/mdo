@@ -37,10 +37,25 @@ try {
     e(9,"tool_done",{agent_turn:2,tool_call_id:"memory",success:true,text:"Saved"}),
     e(10,"model_text_delta",{agent_turn:3,text:"Memory saved."}),e(11,"model_done",{agent_turn:3,success:true}),e(12,"agent_done",{success:true}));
   await publish();const memoryCase=[...events];checks.oneToolbar=footers().length===1;
-  checks.exactlyThreeButtons=footers()[0].querySelectorAll("button").length===3;
+  const visible=node=>Boolean(node?.getClientRects().length);
+  checks.threeVisibleButtons=[...footers()[0].querySelectorAll("button")].filter(visible).length===3;
+  checks.retryCollapsed=visible(button("more"))&&!visible(button("retry"));
+  button("retry").click();await paint();checks.noDirectRetry=retries.length===0;
   checks.noIntermediateActions&&=container.querySelectorAll('[data-kind="assistant"] .timeline-actions').length===0;
   button("copy").click();await paint();checks.primaryCopy=copied==="**Main answer:** the work is complete.";
-  button("fork").click();await paint();button("retry").click();await paint();
+  button("fork").click();await paint();button("more").click();await paint();
+  const box=button("retry").getBoundingClientRect();
+  checks.moreOnlyOpens=visible(button("retry"))&&retries.length===0&&button("more").getAttribute("aria-expanded")==="true";
+  checks.menuFits=box.left>=0&&box.right<=innerWidth&&box.top>=0&&box.bottom<=innerHeight&&
+    button("retry").contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+  button("retry").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+  checks.escapeDismisses=!visible(button("retry"))&&document.activeElement===button("more")&&retries.length===0;
+  button("more").click();button("copy").dispatchEvent(new PointerEvent("pointerdown",{bubbles:true}));
+  checks.outsideDismisses=!visible(button("retry"))&&retries.length===0;
+  button("more").click();button("retry").dispatchEvent(new FocusEvent("focusout",{bubbles:true,relatedTarget:button("copy")}));
+  checks.blurDismisses=!visible(button("retry"))&&retries.length===0;
+  button("more").click();button("retry").click();await paint();
+  checks.closesAfterRetry=!visible(button("retry"));
   checks.wholeTurnTargets=forks.length===1&&forks[0].boundary===null&&retries.length===1&&retries[0].sequence===7&&
     retries[0].sourceEventId===1&&retries[0].text==="Complete the original request"&&retries[0].owner.sessionId==="turn-actions";
   events.push(e(13,"agent_start",{run_id:"resume",user_message_sequence:0}));await publish();
@@ -54,10 +69,10 @@ try {
   checks.archivedCopyOnly=footers()[0].querySelectorAll("button").length===1&&Boolean(button("copy"));
   sessions.setData({project_id:"qa",id:"turn-actions",status:"active"});
   events=[input(),e(2,"error",{text:"Provider unavailable"})];await publish();
-  checks.failedTurnRecovery=footers().length===1&&!button("copy")&&Boolean(button("fork"))&&Boolean(button("retry"));
+  checks.failedTurnRecovery=footers().length===1&&!button("copy")&&Boolean(button("fork"))&&visible(button("more"))&&!visible(button("retry"));
   events=[input(),e(2,"model_text_delta",{text:"Visible draft"}),e(3,"error",{model_error_kind:"timeout"})];
   await publish();
-  checks.draftOptIn=drafts.length===0&&Boolean(button("draft"))&&Boolean(button("retry"));
+  checks.draftOptIn=drafts.length===0&&Boolean(button("draft"))&&visible(button("more"))&&!visible(button("retry"));
   checks.draftFits=document.documentElement.scrollWidth<=innerWidth;
   button("draft").click();await paint();
   checks.draftAttached=drafts.length===1&&drafts[0].text==="Visible draft"&&drafts[0].owner.sessionId==="turn-actions"&&retries.length===1;

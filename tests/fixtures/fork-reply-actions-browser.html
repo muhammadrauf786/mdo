@@ -40,6 +40,7 @@ async function select(id) {
 function actions() {
   const footer = [...document.querySelectorAll('[data-kind="turn-actions"]')].at(-1);
   return { fork: footer?.querySelector('[data-timeline-action$="/fork"]'),
+    more: footer?.querySelector('[data-timeline-action$="/more"]'),
     retry: footer?.querySelector('[data-timeline-action$="/retry"]') };
 }
 function check(condition, label) { if (!condition) throw new Error(label); }
@@ -80,7 +81,7 @@ try {
   check(childId, "fork did not finish");
   check(actions().fork && actions().retry, "child buttons missing immediately after fork");
   proof.child_buttons_after_fork = true;
-  actions().retry.click(); await paint();
+  actions().more.click(); actions().retry.click(); await paint();
   check(retries.length === 1 && retries[0].owner.sessionId === childId &&
     retries[0].sourceEventId === 1 && retries[0].text === "Fork reply action input",
     "child retry target incorrect: " + JSON.stringify(retries));
@@ -88,7 +89,7 @@ try {
   await select(sourceId);
   check(actions().fork && actions().retry, "source buttons missing after returning from branch");
   proof.source_buttons_on_return = true;
-  actions().retry.click(); await paint();
+  actions().more.click(); actions().retry.click(); await paint();
   check(retries.length === 2 && retries[1].owner.sessionId === sourceId &&
     retries[1].sourceEventId === 1, "source retry target incorrect");
   proof.source_retry_owner = true;

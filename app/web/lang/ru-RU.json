@@ -540,6 +540,7 @@
   "timeline.draftNotice": "Ответ прерван. Черновик попадёт в следующее сообщение, только если вы его прикрепите.",
   "timeline.attachDraft": "Прикрепить к сообщению",
   "timeline.draftLabel": "Черновик прерванного ответа",
+  "timeline.moreActions": "Другие действия",
   "timeline.retryTurn": "Повторить этот ход",
   "timeline.usage": "Ввод {input} / вывод {output} токенов",
   "timeline.runUsage": "Вызовов модели в этом запуске: {calls} · вход {input} / выход {output} токенов",
