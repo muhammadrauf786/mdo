@@ -4220,7 +4220,7 @@
   "messageEdit.updating": "Updating this message…",
   "messageEdit.sending": "Saving and submitting the message…",
   "messageEdit.cancelPending": "Cancel resend",
-  "error.sessionRuntimeBusy": "The session is finishing another operation. Try again shortly; your edit is retained.",
+  "error.sessionRuntimeBusy": "The session is finishing another operation. Try again shortly.",
   "error.sessionHistoryChanged": "The conversation changed during editing. Your input is retained. Review it before editing again, or create a branch.",
   "timeline.turnActions": "Turn actions",
   "timeline.copyMainReply": "Copy main reply",

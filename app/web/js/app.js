@@ -3352,7 +3352,8 @@ export async function boot() {
     else if (action === "pin") updated = await patchSession(session, { pinned: !session.pinned });
     else if (action === "unarchive") updated = await patchSession(session, { archived: false });
     else if (action === "trash") {
-      updated = await trashSession(session);
+      updated = await trashSession(session, { allowed: () => canManageSessions() &&
+        (!pending || actionDialog.open && pending === pendingSessionAction && pending.owner === sidebarOwner()) });
       management.notifyUndo([updated]);
       const selected = navigation.workspace();
       if (selected.projectId === session.project_id && selected.sessionId === session.id)

@@ -53,3 +53,13 @@ test("a device switch stops a batch before its next write", async () => {
   });
   assert.equal(result.remaining,1);
 });
+
+test("batch trash follows only the same session across new revisions", async () => {
+  const row = {id:"one",project_id:"p",revision:1,status:"active",created_at:101};
+  const result = await processBatch("trash",[row,{...row,id:"two"}],{
+    current: id=>({...row,revision:3,created_at:id==="p/one"?101:202}),
+    allowed:()=>true,write:async(_,x)=>x.id,
+  });
+  assert.deepEqual(result.success,["one"]);
+  assert.equal(result.remaining,1);
+});

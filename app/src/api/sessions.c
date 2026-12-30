@@ -257,6 +257,7 @@ static bool MdoApiSessionInfoValue(const MdoSessionInfo* Info,
             (Info->Status == MDO_SESSION_ARCHIVED ? "archived" : "trash")) &&
         MdoApiValueSetUInt(Data, "revision", Info->Revision) &&
         MdoApiValueSetInt(Data, "created_at", Info->CreatedAt) &&
+        MdoApiValueSetUInt(Data, "access_epoch", Info->AccessEpoch) &&
         MdoApiValueSetInt(Data, "updated_at", Info->UpdatedAt) &&
         MdoApiValueSetInt(Data, "last_activated_at", Info->LastActivatedAt) &&
         MdoApiValueSetInt(Data, "last_message_at", Info->LastMessageAt) &&
@@ -815,6 +816,14 @@ static bool MdoApiSessionMutate(MdoApiContext* Context, bool Restore)
     }
     if ( !Ok ) {
         MdoSessionRelease(Session);
+        if ( Error.eCode == XWORK_ERROR_CONTEXT &&
+             !strcmp(Error.sMessage, MDO_SESSION_RUNTIME_BUSY_ERROR) ) {
+            MdoRunInfo Active = {0}; Active.Size = sizeof(Active);
+            if ( MdoRunGetActive(Project, SessionId, &Active) && !Active.Finishing )
+                return MdoApiReplyError(Context, 409u, "session_busy",
+                    "A task is running in this session", NULL);
+            return MdoApiSessionActiveFailure(Context, &Error);
+        }
         return MdoApiSessionMutationFailure(Context, Project, SessionId,
             ExpectedRevision, &Error);
     }

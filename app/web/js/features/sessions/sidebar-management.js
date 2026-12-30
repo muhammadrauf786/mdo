@@ -9,8 +9,8 @@ const key = item => `${item.project_id}/${item.id}`;
 export const sidebarOwner = () => JSON.stringify([targetState().selected, targetState().runtimeChanged, currentPageWriteToken()]);
 const expected = { trash: "active", restore: "trash", purge: "trash", unarchive: "archived" };
 
-// The snapshot shown in the confirmation is the entire write set. Keep its
-// original revisions so concurrent changes fail the server's If-Match check.
+// The confirmation fixes the write set. Only moving to trash may follow a
+// newer revision of the same session. Restore and purge remain revision-bound.
 export async function processBatch(action, snapshot, { current, allowed, write, progress }) {
   const success = [], failures = [], seen = new Set();
   if (!Object.hasOwn(expected, action)) throw new TypeError(t("side.stale"));
@@ -19,7 +19,9 @@ export async function processBatch(action, snapshot, { current, allowed, write, 
     const id = key(session), row = current(id);
     try {
       if (seen.has(id) || session.status !== expected[action] || row?.status !== expected[action] ||
-          row.revision !== session.revision) throw new Error(t("side.stale"));
+          (row.revision !== session.revision && !(action === "trash" && row.revision > session.revision &&
+            Number.isSafeInteger(session.created_at) && session.created_at > 0 && row.created_at === session.created_at)))
+        throw new Error(t("side.stale"));
       seen.add(id);
       success.push(await write(action, session));
     } catch (error) { failures.push({ session, error }); }
@@ -68,7 +70,7 @@ export function createSidebarManagement({ writable, afterChange }) {
       allowed, current: id => map.get(id),
       async write(kind, row) {
         const opts = { refresh: false };
-        const updated = await (kind === "purge" ? purgeSession(row, opts) : kind === "trash" ? trashSession(row, opts)
+        const updated = await (kind === "purge" ? purgeSession(row, opts) : kind === "trash" ? trashSession(row, { ...opts, allowed })
           : kind === "restore" ? restoreSession(row, opts) : patchSession(row, { archived: false }, opts));
         if (owner === sidebarOwner()) afterChange(kind, row, updated);
         return updated;

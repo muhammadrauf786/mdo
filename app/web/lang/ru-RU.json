@@ -4220,7 +4220,7 @@
   "messageEdit.updating": "Обновление сообщения…",
   "messageEdit.sending": "Сохранение и отправка сообщения…",
   "messageEdit.cancelPending": "Отменить отправку",
-  "error.sessionRuntimeBusy": "Сеанс завершает другую операцию. Повторите позже; правки сохранены.",
+  "error.sessionRuntimeBusy": "Сеанс завершает другую операцию. Повторите попытку чуть позже.",
   "error.sessionHistoryChanged": "Во время редактирования переписка изменилась. Текст сохранён. Проверьте его перед новой правкой или создайте ветку.",
   "timeline.turnActions": "Действия для хода диалога",
   "timeline.copyMainReply": "Копировать основной ответ",

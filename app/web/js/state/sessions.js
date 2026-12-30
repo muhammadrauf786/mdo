@@ -1,5 +1,6 @@
 import { t as uiErrorText, t } from "../i18n.js";
-import { ApiError, api, resourceId } from "../api/client.js";
+import { ApiError, api, currentPageWriteToken, resourceId } from "../api/client.js";
+import { targetState } from "../api/target.js";
 import { createResourceStore } from "./store.js";
 
 import { downloadSessionBackup } from "../api/backup-download.js";
@@ -84,8 +85,60 @@ export async function updateSessionProfile(session, profile, options) {
   finally { void loadSessions({ retry: true }); }
 }
 
-export async function trashSession(session, { refresh = true } = {}) {
-  const updated = refreshAfter(await api.delete(endpoint(session), { ifMatch: etag(session) }), refresh);
+// Only retry a refused DELETE. If its acknowledgement was lost, read the
+// result without issuing a second write. Permanent deletion is a separate path.
+async function moveToTrash(session, allowed) {
+  const { project_id: project, id, created_at: created } = session;
+  const device = targetState().selected, token = currentPageWriteToken();
+  const check = () => {
+    if (device !== targetState().selected || targetState().runtimeChanged ||
+        token !== currentPageWriteToken() || !allowed()) throw new Error(t("side.stale"));
+  };
+  const recovery = createRequestRecovery();
+  let current = session, refused = null, sent = false;
+  try {
+    const result = await recovery.request(signal => withSessionRuntime(project, id, async () => {
+      check();
+      if (refused) {
+        current = await readSession(project, id, { signal });
+        check();
+        if (current.created_at !== created || !Number.isSafeInteger(current.revision) ||
+            current.revision < session.revision)
+          throw new Error(t("side.stale"));
+        if (current.status === "trash") return { data: current, etag: current.etag };
+        if (current.status !== session.status || current.access_epoch > session.revision)
+          throw new Error(t("side.stale"));
+      }
+      sent = true;
+      try { return await api.delete(endpoint(session), { ifMatch: etag(current), signal }); }
+      catch (error) {
+        if (Number.isSafeInteger(created) && created > 0 &&
+            ((error.status === 412 && error.code === "revision_conflict") ||
+             (error.status === 409 && error.code === "session_runtime_busy"))) {
+          refused = error;
+          sent = false;
+        }
+        throw error;
+      }
+    }, { signal }), { retryable: error => error === refused });
+    check();
+    return result;
+  } catch (error) {
+    if (sent && Number.isSafeInteger(created) && created > 0 &&
+        (isTransientReadError(error) || ["remote_result_unconfirmed", "invalid_response"].includes(error.code))) {
+      check();
+      const latest = await recovery.request(signal => readSession(project, id, { signal }),
+        { retry: false }).catch(() => null);
+      check();
+      if (latest?.created_at === created && latest.status === "trash")
+        return { data: latest, etag: latest.etag };
+    }
+    throw error;
+  } finally { recovery.dispose(); }
+}
+
+export async function trashSession(session, { refresh = true, allowed = () => true } = {}) {
+  const updated = refreshAfter(await moveToTrash(session, allowed), refresh);
   const selected = sessionDetailStore.get().data;
   // The acknowledgement closes this session for sending immediately, even
   // if an older detail read is still in flight. Leave other selections alone.

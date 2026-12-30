@@ -2462,8 +2462,7 @@ bool MdoSessionMoveToTrash(MdoSession* Session, xwork_error* Error)
     if ( !MdoSessionsValidateCurrent(Session, Error) ) Ok = false;
     else if ( MdoSessionsActiveFind(Session->Info.ProjectId,
             Session->Info.Id) != SIZE_MAX || MdoSessionsBorrowedFind(Session->Info.ProjectId,Session->Info.Id) ) {
-        MdoSessionsError(Error, XWORK_ERROR_CONTEXT,
-            "release the active session runtime before moving it to trash");
+        MdoSessionsError(Error, XWORK_ERROR_CONTEXT, MDO_SESSION_RUNTIME_BUSY_ERROR);
         Ok = false;
     } else if ( Session->Info.Status == MDO_SESSION_TRASH ) Ok = true;
     else if ( MdoSessionsCandidate(Session, &Candidate, Error) ) {
