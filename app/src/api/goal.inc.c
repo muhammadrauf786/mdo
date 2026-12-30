@@ -1118,8 +1118,11 @@ bool MdoGoalPrepareRecovery(const MdoGoalRecovery* Recovery, const char* Project
     xrtMutexLock(g_MdoQueueLock);
     bool Ok = MdoGoalRead(Project, Session, &Goal) && Goal.Revision == Recovery->Revision &&
         !Goal.Run[0] && !strcmp(Goal.InterruptedRun, Recovery->Previous) &&
-        (MdoGoalRecoverable(&Goal) || MdoGoalResumeRequested(&Goal) ||
-            (!Recovery->Automatic && (Goal.Status == MDO_GOAL_PAUSED || Goal.Status == MDO_GOAL_WAITING)));
+        (Recovery->Timer ?
+            (Recovery->Automatic && Recovery->Required && Goal.Status == MDO_GOAL_WAITING &&
+                !strcmp(Goal.Reason, "review_run")) :
+            (MdoGoalRecoverable(&Goal) || MdoGoalResumeRequested(&Goal) ||
+                (!Recovery->Automatic && (Goal.Status == MDO_GOAL_PAUSED || Goal.Status == MDO_GOAL_WAITING))));
     if (Ok) {
         Admission.Generation = Goal.Generation;
         MdoGoalStatusSet(&Goal, MDO_GOAL_ACTIVE, "");

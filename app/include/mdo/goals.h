@@ -6,7 +6,7 @@
 
 typedef struct MdoGoalRecovery {
     char Previous[MDO_RUN_ID_CAPACITY];
-    bool Required, Automatic, Bind;
+    bool Required, Automatic, Timer, Bind;
     uint64 Revision;
 } MdoGoalRecovery;
 

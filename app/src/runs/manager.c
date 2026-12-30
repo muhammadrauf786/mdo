@@ -50,7 +50,7 @@ typedef struct MdoRunCleanup {
     bool RestartOnCancel;
     bool CancelRequested;
     MdoTurnRecovery Turn;
-    bool AllowTimer;
+    bool AllowTimer, GoalContinuation;
 } MdoRunCleanup;
 
 typedef struct MdoRunManagerState {
@@ -292,6 +292,7 @@ static bool MdoRunsRecoveryTokenValid(MdoAgentSession* Agent,
      * contain ordinary turns interleaved with its long-running goal. */
     if (!Options->GoalContinuation) {
         Recovery->Automatic = Options->AutomaticRecovery;
+        Recovery->Timer = Options->TimerRecovery;
         for (size_t i = MdoSessionEventSnapshotCount(Events); i > 0u; --i) {
             MdoSessionEventInfo Event = {.Size = sizeof(Event)};
             if (!MdoSessionEventSnapshotAt(Events, i - 1u, &Event)) {
@@ -494,7 +495,7 @@ static void MdoRunsCleanup(MdoRunCleanup* Items, size_t Count,
         if ( MdoSessionGetInfo(Items[i].Session, &SessionInfo) ) {
             if (Items[i].AllowTimer && !RequestCancel && !Items[i].CancelRequested &&
                 RecoveryKnown && RecoveryRequired && !MdoApplicationRunRouteMember(Items[i].Route) &&
-                !MdoGoalOwnsTurn(SessionInfo.ProjectId, SessionInfo.Id, Items[i].Id))
+                (Items[i].GoalContinuation || !MdoGoalOwnsTurn(SessionInfo.ProjectId, SessionInfo.Id, Items[i].Id)))
                 MdoTurnSchedule(Items[i].Session, &SessionInfo, &Items[i].Turn, &Items[i].Error);
             bool TurnSaved = RequestCancel || !Items[i].Turn.Id[0] ||
                 MdoApplicationRunRouteMember(Items[i].Route) ||
@@ -676,7 +677,8 @@ bool MdoRunManagerPump(size_t* Completed, xwork_error* Error)
                  Entry->Info.ErrorCode == XWORK_ERROR_NONE )
                 Entry->Info.ErrorCode = XWORK_ERROR_OUT_OF_MEMORY;
         }
-        Cleanup[CleanupCount].AllowTimer = AgentInfo.RejectedWithoutDelivery && !Entry->Info.GoalContinuation;
+        Cleanup[CleanupCount].AllowTimer = AgentInfo.RejectedWithoutDelivery;
+        Cleanup[CleanupCount].GoalContinuation = Entry->Info.GoalContinuation;
         Cleanup[CleanupCount].Turn = Entry->Info.Turn;
         Cleanup[CleanupCount].Error = WaitError;
         Cleanup[CleanupCount].Service = Entry->Service;
@@ -1147,7 +1149,8 @@ bool MdoRunStartWithOutcome(const MdoRunStartOptions* Options,
         RunOptions.Turn = &Reserved.Turn;
         RunOptions.SaveTurn = MdoTurnSave;
         RunOptions.DeferRejected = !Options->TimeoutMilliseconds && !RuntimeOptions.OnAcquireModel &&
-            !Reserved.GoalContinuation && (Options->Origin == MDO_ORIGIN_USER || Options->Origin == MDO_ORIGIN_SERVICE || Options->TimerRecovery);
+            (Reserved.GoalContinuation || Options->Origin == MDO_ORIGIN_USER ||
+             Options->Origin == MDO_ORIGIN_SERVICE || Options->TimerRecovery);
         RunOptions.RetryFromTimer = Options->TimerRecovery;
     }
     Run = MdoAgentRunCreate(Agent, &RunOptions, Error);

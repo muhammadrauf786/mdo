@@ -49,7 +49,7 @@ static bool MdoQueueTryRecovery(const MdoSessionInfo* Session, cstr Requested,
     if (View.CheckpointUnavailable || xrtAtomic32Load(&g_MdoQueueStopping, XMEMORY_ACQUIRE) ||
         MdoUpdateInstalling() || MdoUpdateBlocked()) Retry = true;
     else if ((Timer ? View.StableHistory && !View.UserStopped &&
-            !View.GoalContinuation && MdoTurnScheduled(&View.Turn) &&
+            (!View.GoalContinuation || !strcmp(View.GoalRun, Timer->Attempt)) && MdoTurnScheduled(&View.Turn) &&
             !strcmp(View.Turn.Attempt, Timer->Attempt) && !xworkRecoverySnapshotCount(View.Snapshot) :
             View.Interrupted || (Requested && View.StableHistory)) &&
         MdoRecoveryPlan(&View, Decisions, MDO_API_RECOVERY_CALL_MAX, &Resume)) {
@@ -237,6 +237,18 @@ static bool MdoQueueDispatchSession(const MdoSessionInfo* Session, unsigned Rest
         bool Ready = !Hold || MdoQueuePauseForRestart(Session, Path, &Queue, "queue_previous_run_unknown");
         MdoQueueRelease(&Queue);
         if (!Ready) { RetryQueue = true; goto done; }
+        /* Settle the exact rejected goal round before attempting a timed
+         * recovery. Dispatch may not start a fresh goal round here. */
+        if (GoalExists) {
+            MdoGoalDispatch(Session, false, "", NULL, NULL, RetryRestart, Retry);
+            /* A lagging event snapshot has a shorter deadline than the model
+             * backoff. Do not leave the goal in "finishing" until RetryAt. */
+            if (Retry->SettlementReads && !strcmp(Retry->Settling, Timer.Attempt) &&
+                !MdoDeadlineExpired(Retry->ReadAfter)) {
+                MdoQueueScheduleWork(Session->ProjectId, Session->Id, false, 1u, Retry->ReadAfter, Retry);
+                goto done;
+            }
+        }
         uint64 Now = (uint64)MdoUtcUs();
         if (Timer.RetryAt > Now) {
             uint64 Delay = Timer.RetryAt - Now;

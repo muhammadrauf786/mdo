@@ -13,8 +13,8 @@ from test_api_runtime import ROOT, free_port, request, wait_ready, write_site
 from test_packed_queue_start_recovery import configure_model
 
 
-def wait_for(probe, description):
-    deadline = time.monotonic() + 18
+def wait_for(probe, description, timeout=18):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if result := probe():
             return result
@@ -40,6 +40,7 @@ def check(host):
         "invalid criteria": ({"criteria": 17}, "goal.create criteria must be text"),
     }
     retry_attempts = 0
+    deferred = {}
     requested_continue = False
     release = threading.Event()
     release.set()
@@ -116,6 +117,18 @@ def check(host):
                 self.end_headers()
                 self.wfile.write(data)
                 return
+            if current["role"] == "user" and "deferred goal fixture" in content:
+                name = "paused" if "deferred goal fixture paused" in content else "auto"
+                assert sum(m["role"]=="user" for m in payload["messages"]) == 1
+                deferred.setdefault(name, []).append(content)
+                if len(deferred[name]) == 1:
+                    data = b'{"error":{"code":"upstream_configuration_error","message":"fixture gateway"}}'
+                    self.send_response(502)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(data)))
+                    self.end_headers()
+                    self.wfile.write(data)
+                    return
             if current["role"] == "user" and "temporary model error fixture" in content:
                 retry_attempts += 1
                 if retry_attempts == 1:
@@ -493,6 +506,26 @@ def check(host):
                     create(transient, "temporary model error fixture", token_budget=15)
                     recovered = wait_for(lambda: state(transient, "budget_limited"), "Network retry did not recover the goal")
                     assert retry_attempts == 2 and recovered["rounds"] == 1, recovered
+
+                    # The scheduled retry must adopt only the rejected goal round,
+                    # and must not resubmit the objective as a second user turn.
+                    for name in ("paused", "auto"):
+                        path = session("Deferred " + name)
+                        create(path, "deferred goal fixture " + name, token_budget=15)
+                        wait_for(lambda: state(path, "waiting"), "Goal rejection not settled")
+                        saved = call("GET", path + "/recovery")[0]["data"]
+                        assert saved["resume_required"] and saved["turn_retry_at"] > 0, saved
+                        if name == "paused":
+                            call("POST", path + "/recovery/pause", {"turn_run_id": saved["turn_run_id"]})
+                        else:
+                            recovered = wait_for(lambda: state(path, "budget_limited"),
+                                                 "Delayed goal retry did not recover", timeout=26)
+                            assert recovered["tokens"] == 15 and recovered["rounds"] == 1, recovered
+                            events = call("GET", path + "/events")[0]["data"]["items"]
+                            assert sum(e["kind"] == "agent_start" for e in events) == 2, events
+                            assert sum(e["kind"] == "model_done" for e in events) == 1, events
+                    assert len(deferred["paused"]) == 1 and len(deferred["auto"]) == 2, deferred
+                    assert deferred["auto"][0] == deferred["auto"][1], deferred
 
                     denied = [session(f"403 recovery {index}") for index in range(3)]
                     for index, path in enumerate(denied):
